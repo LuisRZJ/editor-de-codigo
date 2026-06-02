@@ -83,10 +83,10 @@ const GitHubSync = (() => {
   async function testCredentials(owner, repo, pat) {
     const url = `https://api.github.com/repos/${owner}/${repo}`;
     const res = await fetch(url, {
+      cache: 'no-store',
       headers: {
         'Authorization': `token ${pat}`,
-        'Accept': 'application/vnd.github.v3+json',
-        'Cache-Control': 'no-cache'
+        'Accept': 'application/vnd.github.v3+json'
       }
     });
     if (!res.ok) {
@@ -100,10 +100,10 @@ const GitHubSync = (() => {
   async function getBackupFile(owner, repo, pat) {
     const url = `https://api.github.com/repos/${owner}/${repo}/contents/backup.enc`;
     const res = await fetch(url, {
+      cache: 'no-store',
       headers: {
         'Authorization': `token ${pat}`,
-        'Accept': 'application/vnd.github.v3+json',
-        'Cache-Control': 'no-cache'
+        'Accept': 'application/vnd.github.v3+json'
       }
     });
     if (res.status === 404) {
