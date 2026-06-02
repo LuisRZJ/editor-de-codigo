@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Editor de Código</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;1,300;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/estilos.css" />
+</head>
+<body>
+
+  <!-- Barra de título / menú superior -->
+  <header class="topbar">
+    <span class="topbar__title">Editor de Código</span>
+    <div class="topbar__actions">
+      <button id="btn-new-file"   class="topbar__btn" title="Nuevo archivo">&#128196; Archivo</button>
+      <button id="btn-new-folder" class="topbar__btn" title="Nueva carpeta">&#128193; Carpeta</button>
+      <button id="btn-import"     class="topbar__btn" title="Importar archivos">&#128206; Importar</button>
+      <button id="btn-run" class="topbar__btn topbar__btn--run hidden" title="Ejecutar / Previsualizar">&#9654; Ejecutar</button>
+      <button id="btn-settings" class="topbar__btn topbar__btn--settings" title="Ajustes">&#9881;</button>
+      <input type="file" id="file-importer" multiple style="display:none" />
+    </div>
+  </header>
+
+  <!-- Cuerpo principal -->
+  <div class="workspace">
+
+    <!-- Panel lateral: explorador de archivos -->
+    <aside class="sidebar">
+      <div class="sidebar__header">
+        <span>EXPLORADOR</span>
+        <div class="sidebar__header-actions">
+          <button id="btn-expand-all" class="sidebar__icon-btn" title="Expandir todo">&#8615;</button>
+          <button id="btn-collapse-all" class="sidebar__icon-btn" title="Contraer todo">&#8613;</button>
+        </div>
+      </div>
+
+      <!-- Selector de proyecto -->
+      <div class="project-bar" id="project-bar">
+        <button class="project-bar__name" id="btn-project-name">&#9662; Mi Proyecto</button>
+        <div class="project-bar__actions">
+          <button class="project-bar__btn" id="btn-project-new"    title="Nuevo proyecto">+</button>
+          <button class="project-bar__btn" id="btn-project-rename" title="Renombrar proyecto">&#9998;</button>
+          <button class="project-bar__btn" id="btn-project-delete" title="Eliminar proyecto">&#10005;</button>
+        </div>
+      </div>
+      <div class="project-dropdown hidden" id="project-dropdown"></div>
+      <div class="sidebar__tree" id="file-tree">
+        <!-- Los nodos se generan dinámicamente desde fileTree.js -->
+      </div>
+    </aside>
+
+    <!-- Separador redimensionable -->
+    <div class="resizer" id="resizer"></div>
+
+    <!-- Área del editor -->
+    <main class="editor-area">
+
+      <!-- Pestañas abiertas -->
+      <div class="tabs" id="tabs-container">
+        <!-- Las pestañas se añaden dinámicamente -->
+      </div>
+
+      <!-- Panel del editor activo -->
+      <div class="editor-pane" id="editor-pane">
+        <div class="editor-pane__placeholder" id="editor-placeholder">
+          <p>Abre o crea un archivo para empezar a editar</p>
+        </div>
+        <!-- Contenedor de Monaco Editor -->
+        <div id="monaco-container" class="hidden"></div>
+        <!-- Vista previa HTML / SVG -->
+        <div id="preview-container" class="hidden"></div>
+        <!-- Visor de imágenes -->
+        <div id="image-viewer" class="hidden">
+          <div class="img-view">
+            <img class="img-view__img" id="img-preview" alt="" />
+            <p class="img-view__info" id="img-info"></p>
+          </div>
+        </div>
+      </div>
+
+    </main>
+  </div>
+
+  <!-- Menú contextual (clic derecho sobre árbol) -->
+  <ul class="context-menu hidden" id="context-menu">
+    <li data-action="rename">&#9998; Renombrar</li>
+    <li data-action="move">&#128666; Cambiar ubicación</li>
+    <li data-action="delete" class="context-menu__danger">&#128465; Eliminar</li>
+    <li class="context-menu__separator"></li>
+    <li data-action="new-file">&#128196; Nuevo archivo aquí</li>
+    <li data-action="new-folder">&#128193; Nueva carpeta aquí</li>
+  </ul>
+
+  <!-- Modal genérico para nombre / renombrar -->
+  <div class="modal-overlay hidden" id="modal-overlay">
+    <div class="modal" id="modal">
+      <h2 class="modal__title" id="modal-title">Nombre</h2>
+      <input class="modal__input" id="modal-input" type="text" autocomplete="off" spellcheck="false" />
+      <div class="modal__actions">
+        <button class="modal__btn modal__btn--cancel" id="modal-cancel">Cancelar</button>
+        <button class="modal__btn modal__btn--confirm" id="modal-confirm">Aceptar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Panel de ajustes -->
+  <div class="settings-overlay hidden" id="settings-overlay">
+    <div class="settings-panel">
+      <div class="settings-panel__header">
+        <h2 class="settings-panel__title">Ajustes</h2>
+        <button class="settings-panel__close" id="btn-settings-close" title="Cerrar">&#10005;</button>
+      </div>
+      <div class="settings-panel__body" id="settings-body"></div>
+    </div>
+  </div>
+
+  <!-- Monaco Editor (CDN) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs/loader.min.js"></script>
+
+  <!-- Scripts propios -->
+  <script src="js/utilidades/db.js"></script>
+  <script src="js/utilidades/projects.js"></script>
+  <script src="js/utilidades/fileTree.js"></script>
+  <script src="js/utilidades/runner.js"></script>
+  <script src="js/utilidades/backup.js"></script>
+  <script src="js/utilidades/settings.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
