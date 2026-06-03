@@ -197,38 +197,20 @@ const Settings = (() => {
       </section>
 
       <section class="s-section">
-        <h3 class="s-section__title">Copia de Seguridad en la Nube (GitHub)</h3>
+        <h3 class="s-section__title">Copia de Seguridad en la Nube</h3>
         <p class="s-footnote" style="margin-bottom: 12px; margin-top: -6px;">
-          Respalda tus proyectos, archivos y configuraciones en un repositorio de GitHub de forma segura. El volcado se cifra de forma local con AES-GCM usando tu contraseña antes de ser enviado, por lo que tus datos estarán protegidos incluso en repositorios públicos.
+          Respalda tus proyectos, archivos y configuraciones en la nube de forma segura. El volcado se cifra de forma local con AES-GCM usando tu contraseña antes de ser enviado. Las credenciales de GitHub se administran de manera segura en el servidor.
         </p>
-        
-        <div class="s-control-group">
-          <label class="s-control-label" for="backup-owner">Usuario de GitHub</label>
-          <input class="s-select-control" type="text" id="backup-owner" placeholder="ej. mi-usuario" autocomplete="off" />
-        </div>
-        
-        <div class="s-control-group" style="margin-top: 10px;">
-          <label class="s-control-label" for="backup-repo">Repositorio</label>
-          <input class="s-select-control" type="text" id="backup-repo" placeholder="ej. mi-respaldo-editor" autocomplete="off" />
-        </div>
-        
-        <div class="s-control-group" style="margin-top: 10px;">
-          <label class="s-control-label" for="backup-pat">Token de Acceso Personal (PAT)</label>
-          <input class="s-select-control" type="password" id="backup-pat" placeholder="github_pat_..." autocomplete="off" />
-        </div>
 
         <div class="s-control-group" style="margin-top: 10px;">
-          <label class="s-control-label" for="backup-password">Contraseña de Cifrado</label>
-          <input class="s-select-control" type="password" id="backup-password" placeholder="Para cifrar/descifrar el respaldo" autocomplete="off" />
+          <label class="s-control-label" for="backup-password">Contraseña de Seguridad</label>
+          <input class="s-select-control" type="password" id="backup-password" placeholder="Ingresa la contraseña del respaldo" autocomplete="off" />
         </div>
 
         <div class="s-backup-actions" style="margin-top: 16px; display: flex; flex-direction: column; gap: 8px;">
           <div style="display: flex; gap: 8px;">
             <button class="s-refresh-btn" id="btn-backup-test" type="button" style="margin:0; flex: 1; background: var(--text-muted); color: var(--bg);">
               🧪 Validar Conexión
-            </button>
-            <button class="s-refresh-btn" id="btn-backup-save-creds" type="button" style="margin:0; flex: 1; background: var(--text-muted); color: var(--bg);">
-              💾 Guardar Ajustes
             </button>
           </div>
           <div style="display: flex; gap: 8px;">
@@ -323,15 +305,19 @@ const Settings = (() => {
     }
 
     // ── Respaldo en la Nube (GitHub) ──────────────────────────
-    const backupOwner = document.getElementById('backup-owner');
-    const backupRepo = document.getElementById('backup-repo');
-    const backupPat = document.getElementById('backup-pat');
     const backupPassword = document.getElementById('backup-password');
     const statusMsg = document.getElementById('backup-status-msg');
 
-    if (backupOwner) backupOwner.value = await DB.getSetting('githubOwner') || '';
-    if (backupRepo) backupRepo.value = await DB.getSetting('githubRepo') || '';
-    if (backupPat) backupPat.value = await DB.getSetting('githubPat') || '';
+    if (backupPassword) {
+      backupPassword.value = await DB.getSetting('backupPassword') || '';
+      backupPassword.addEventListener('change', async (e) => {
+        try {
+          await DB.setSetting('backupPassword', e.target.value);
+        } catch (err) {
+          console.error("Error al guardar contraseña de respaldo en IndexedDB:", err);
+        }
+      });
+    }
 
     function _showStatus(msg, color) {
       if (statusMsg) {
@@ -344,40 +330,19 @@ const Settings = (() => {
     const btnTest = document.getElementById('btn-backup-test');
     if (btnTest) {
       btnTest.addEventListener('click', async () => {
-        const owner = backupOwner.value.trim();
-        const repo = backupRepo.value.trim();
-        const pat = backupPat.value.trim();
+        const password = backupPassword.value;
 
-        if (!owner || !repo || !pat) {
-          _showStatus("Rellena Usuario, Repositorio y PAT.", "var(--danger)");
+        if (!password) {
+          _showStatus("Ingresa la contraseña de seguridad.", "var(--danger)");
           return;
         }
 
-        _showStatus("Validando conexión...", "var(--text-muted)");
+        _showStatus("Validando contraseña y conexión a GitHub...", "var(--text-muted)");
         try {
-          await GitHubSync.testCredentials(owner, repo, pat);
-          _showStatus("¡Conexión validada con éxito!", "var(--accent)");
+          await GitHubSync.testCredentials(password);
+          _showStatus("¡Conexión y contraseña validadas con éxito!", "var(--accent)");
         } catch (err) {
           _showStatus(`Error: ${err.message}`, "var(--danger)");
-        }
-      });
-    }
-
-    // Manejar Guardar Ajustes
-    const btnSaveCreds = document.getElementById('btn-backup-save-creds');
-    if (btnSaveCreds) {
-      btnSaveCreds.addEventListener('click', async () => {
-        const owner = backupOwner.value.trim();
-        const repo = backupRepo.value.trim();
-        const pat = backupPat.value.trim();
-
-        try {
-          await DB.setSetting('githubOwner', owner);
-          await DB.setSetting('githubRepo', repo);
-          await DB.setSetting('githubPat', pat);
-          _showStatus("Ajustes de conexión guardados localmente.", "var(--accent)");
-        } catch (err) {
-          _showStatus(`Error al guardar: ${err.message}`, "var(--danger)");
         }
       });
     }
@@ -386,13 +351,10 @@ const Settings = (() => {
     const btnExport = document.getElementById('btn-backup-export');
     if (btnExport) {
       btnExport.addEventListener('click', async () => {
-        const owner = backupOwner.value.trim();
-        const repo = backupRepo.value.trim();
-        const pat = backupPat.value.trim();
         const password = backupPassword.value;
 
-        if (!owner || !repo || !pat || !password) {
-          _showStatus("Completa las credenciales y define la contraseña de cifrado.", "var(--danger)");
+        if (!password) {
+          _showStatus("Ingresa la contraseña de seguridad.", "var(--danger)");
           return;
         }
 
@@ -404,11 +366,11 @@ const Settings = (() => {
           const encrypted = await BackupCrypto.encrypt(dump, password);
 
           _showStatus("Buscando respaldo anterior en GitHub...", "var(--text-muted)");
-          const existing = await GitHubSync.getBackupFile(owner, repo, pat);
+          const existing = await GitHubSync.getBackupFile(password);
           const sha = existing ? existing.sha : null;
 
           _showStatus("Subiendo archivo de respaldo cifrado...", "var(--text-muted)");
-          await GitHubSync.saveBackupFile(owner, repo, pat, encrypted, sha);
+          await GitHubSync.saveBackupFile(password, encrypted, sha);
 
           _showStatus("¡Copia de seguridad cifrada guardada en GitHub con éxito!", "var(--accent)");
         } catch (err) {
@@ -421,13 +383,10 @@ const Settings = (() => {
     const btnImport = document.getElementById('btn-backup-import');
     if (btnImport) {
       btnImport.addEventListener('click', async () => {
-        const owner = backupOwner.value.trim();
-        const repo = backupRepo.value.trim();
-        const pat = backupPat.value.trim();
         const password = backupPassword.value;
 
-        if (!owner || !repo || !pat || !password) {
-          _showStatus("Ingresa credenciales de GitHub y contraseña para descifrar.", "var(--danger)");
+        if (!password) {
+          _showStatus("Ingresa la contraseña de seguridad.", "var(--danger)");
           return;
         }
 
@@ -436,7 +395,7 @@ const Settings = (() => {
 
         _showStatus("Descargando archivo de respaldo de GitHub...", "var(--text-muted)");
         try {
-          const resFile = await GitHubSync.getBackupFile(owner, repo, pat);
+          const resFile = await GitHubSync.getBackupFile(password);
           if (!resFile) {
             _showStatus("No se encontró ningún respaldo 'backup.enc' en el repositorio.", "var(--danger)");
             return;

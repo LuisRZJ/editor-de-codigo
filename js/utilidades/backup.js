@@ -80,30 +80,33 @@ const BackupCrypto = (() => {
 
 const GitHubSync = (() => {
   // Valida las credenciales intentando obtener la información del repositorio
-  async function testCredentials(owner, repo, pat) {
-    const url = `https://api.github.com/repos/${owner}/${repo}`;
+  // Valida las credenciales (la contraseña) llamando a /api/backup?action=test
+  async function testCredentials(password) {
+    const url = `/api/backup?action=test`;
     const res = await fetch(url, {
+      method: 'POST',
       cache: 'no-store',
       headers: {
-        'Authorization': `token ${pat}`,
-        'Accept': 'application/vnd.github.v3+json'
+        'X-Backup-Password': password,
+        'Accept': 'application/json'
       }
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || `Error de conexión: ${res.status}`);
+      throw new Error(err.error || `Error de conexión: ${res.status}`);
     }
     return true;
   }
 
-  // Descarga el archivo de respaldo 'backup.enc' de GitHub
-  async function getBackupFile(owner, repo, pat) {
-    const url = `https://api.github.com/repos/${owner}/${repo}/contents/backup.enc`;
+  // Descarga el archivo de respaldo 'backup.enc' llamando a GET /api/backup
+  async function getBackupFile(password) {
+    const url = `/api/backup`;
     const res = await fetch(url, {
+      method: 'GET',
       cache: 'no-store',
       headers: {
-        'Authorization': `token ${pat}`,
-        'Accept': 'application/vnd.github.v3+json'
+        'X-Backup-Password': password,
+        'Accept': 'application/json'
       }
     });
     if (res.status === 404) {
@@ -111,71 +114,31 @@ const GitHubSync = (() => {
     }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || `Error al descargar: ${res.status}`);
+      throw new Error(err.error || `Error al descargar: ${res.status}`);
     }
     const data = await res.json();
-    
-    let content;
-    // Si el archivo es mayor de 1MB (hasta 100MB), GitHub no incluye "content" en la respuesta del contents API
-    if (data.content === undefined || data.content === null || data.content.trim() === '') {
-      const blobUrl = `https://api.github.com/repos/${owner}/${repo}/git/blobs/${data.sha}`;
-      const blobRes = await fetch(blobUrl, {
-        cache: 'no-store',
-        headers: {
-          'Authorization': `token ${pat}`,
-          'Accept': 'application/vnd.github.v3.raw'
-        }
-      });
-      if (!blobRes.ok) {
-        throw new Error(`Error al descargar contenido grande del repositorio (${blobRes.status})`);
-      }
-      content = await blobRes.text();
-    } else {
-      // Decodificar Base64 binario de manera segura soportando UTF-8
-      content = _b64ToUtf8(data.content.replace(/\s/g, ''));
-    }
-    
-    return { content, sha: data.sha };
+    return { content: data.content, sha: data.sha };
   }
 
-  // Sube o actualiza el archivo 'backup.enc' en GitHub
-  async function saveBackupFile(owner, repo, pat, content, sha = null) {
-    const url = `https://api.github.com/repos/${owner}/${repo}/contents/backup.enc`;
-    const body = {
-      message: 'Cloud backup updated from Code Editor',
-      content: _utf8ToB64(content)
-    };
-    if (sha) {
-      body.sha = sha;
-    }
+  // Sube o actualiza el archivo 'backup.enc' llamando a POST /api/backup
+  async function saveBackupFile(password, content, sha = null) {
+    const url = `/api/backup`;
+    const body = { content, sha };
     const res = await fetch(url, {
-      method: 'PUT',
+      method: 'POST',
       headers: {
-        'Authorization': `token ${pat}`,
-        'Accept': 'application/vnd.github.v3+json',
-        'Content-Type': 'application/json'
+        'X-Backup-Password': password,
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
       },
       body: JSON.stringify(body)
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || `Error al guardar: ${res.status}`);
+      throw new Error(err.error || `Error al guardar: ${res.status}`);
     }
     const data = await res.json();
-    return data.content.sha;
-  }
-
-  // Helpers para manejo de Base64 de forma compatible con caracteres UTF-8 extendidos
-  function _utf8ToB64(str) {
-    return btoa(encodeURIComponent(str).replace(/%([0-9A-F]{2})/g, function(match, p1) {
-      return String.fromCharCode('0x' + p1);
-    }));
-  }
-
-  function _b64ToUtf8(str) {
-    return decodeURIComponent(Array.prototype.map.call(atob(str), function(c) {
-      return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
-    }).join(''));
+    return data.sha;
   }
 
   return { testCredentials, getBackupFile, saveBackupFile };
