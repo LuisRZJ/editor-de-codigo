@@ -396,13 +396,16 @@ const Settings = (() => {
         _showStatus("Descargando archivo de respaldo de GitHub...", "var(--text-muted)");
         try {
           const resFile = await GitHubSync.getBackupFile(password);
+          console.log("Respuesta de GitHubSync.getBackupFile obtenida:", resFile);
           if (!resFile) {
             _showStatus("No se encontró ningún respaldo 'backup.enc' en el repositorio.", "var(--danger)");
             return;
           }
 
           _showStatus("Descifrando datos...", "var(--text-muted)");
+          console.log("Intentando descifrar el contenido con la contraseña...");
           const decrypted = await BackupCrypto.decrypt(resFile.content, password);
+          console.log("Contenido descifrado con éxito (primeros 100 caracteres):", decrypted.slice(0, 100));
 
           _showStatus("Escribiendo datos en IndexedDB...", "var(--text-muted)");
           await DB.importDatabase(decrypted);
@@ -413,6 +416,7 @@ const Settings = (() => {
           }, 1500);
 
         } catch (err) {
+          console.error("Error detallado durante la restauración:", err);
           _showStatus(`Error en restauración: ${err.message}. Verifica la contraseña.`, "var(--danger)");
         }
       });

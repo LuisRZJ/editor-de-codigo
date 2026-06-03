@@ -79,10 +79,10 @@ const BackupCrypto = (() => {
 })();
 
 const GitHubSync = (() => {
-  // Valida las credenciales intentando obtener la información del repositorio
   // Valida las credenciales (la contraseña) llamando a /api/backup?action=test
   async function testCredentials(password) {
     const url = `/api/backup?action=test`;
+    console.log("GitHubSync.testCredentials - Iniciando petición de prueba...");
     const res = await fetch(url, {
       method: 'POST',
       cache: 'no-store',
@@ -91,8 +91,16 @@ const GitHubSync = (() => {
         'Accept': 'application/json'
       }
     });
+    
+    console.log("GitHubSync.testCredentials - Status:", res.status);
+    const text = await res.text();
+    console.log("GitHubSync.testCredentials - Respuesta bruta:", text);
+
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
+      let err = {};
+      try {
+        err = JSON.parse(text);
+      } catch(e) {}
       throw new Error(err.error || `Error de conexión: ${res.status}`);
     }
     return true;
@@ -101,6 +109,7 @@ const GitHubSync = (() => {
   // Descarga el archivo de respaldo 'backup.enc' llamando a GET /api/backup
   async function getBackupFile(password) {
     const url = `/api/backup`;
+    console.log("GitHubSync.getBackupFile - Descargando respaldo...");
     const res = await fetch(url, {
       method: 'GET',
       cache: 'no-store',
@@ -109,14 +118,25 @@ const GitHubSync = (() => {
         'Accept': 'application/json'
       }
     });
+    
+    console.log("GitHubSync.getBackupFile - Status:", res.status);
     if (res.status === 404) {
+      console.log("GitHubSync.getBackupFile - El archivo no existe en el repositorio (404).");
       return null;
     }
+
+    const text = await res.text();
+    console.log("GitHubSync.getBackupFile - Respuesta bruta (primeros 200 chars):", text.slice(0, 200));
+
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
+      let err = {};
+      try {
+        err = JSON.parse(text);
+      } catch(e) {}
       throw new Error(err.error || `Error al descargar: ${res.status}`);
     }
-    const data = await res.json();
+
+    const data = JSON.parse(text);
     return { content: data.content, sha: data.sha };
   }
 
@@ -124,6 +144,7 @@ const GitHubSync = (() => {
   async function saveBackupFile(password, content, sha = null) {
     const url = `/api/backup`;
     const body = { content, sha };
+    console.log("GitHubSync.saveBackupFile - Subiendo respaldo...");
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -133,11 +154,20 @@ const GitHubSync = (() => {
       },
       body: JSON.stringify(body)
     });
+    
+    console.log("GitHubSync.saveBackupFile - Status:", res.status);
+    const text = await res.text();
+    console.log("GitHubSync.saveBackupFile - Respuesta bruta:", text);
+
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
+      let err = {};
+      try {
+        err = JSON.parse(text);
+      } catch(e) {}
       throw new Error(err.error || `Error al guardar: ${res.status}`);
     }
-    const data = await res.json();
+    
+    const data = JSON.parse(text);
     return data.sha;
   }
 
