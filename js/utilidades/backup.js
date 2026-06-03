@@ -114,8 +114,27 @@ const GitHubSync = (() => {
       throw new Error(err.message || `Error al descargar: ${res.status}`);
     }
     const data = await res.json();
-    // Decodificar Base64 binario de manera segura soportando UTF-8
-    const content = _b64ToUtf8(data.content.replace(/\s/g, ''));
+    
+    let content;
+    // Si el archivo es mayor de 1MB (hasta 100MB), GitHub no incluye "content" en la respuesta del contents API
+    if (data.content === undefined || data.content === null || data.content.trim() === '') {
+      const blobUrl = `https://api.github.com/repos/${owner}/${repo}/git/blobs/${data.sha}`;
+      const blobRes = await fetch(blobUrl, {
+        cache: 'no-store',
+        headers: {
+          'Authorization': `token ${pat}`,
+          'Accept': 'application/vnd.github.v3.raw'
+        }
+      });
+      if (!blobRes.ok) {
+        throw new Error(`Error al descargar contenido grande del repositorio (${blobRes.status})`);
+      }
+      content = await blobRes.text();
+    } else {
+      // Decodificar Base64 binario de manera segura soportando UTF-8
+      content = _b64ToUtf8(data.content.replace(/\s/g, ''));
+    }
+    
     return { content, sha: data.sha };
   }
 
