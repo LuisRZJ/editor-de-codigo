@@ -82,9 +82,31 @@ module.exports = async (req, res) => {
       }
 
       const data = await ghRes.json();
-      const content = Buffer.from(data.content.replace(/\s/g, ''), 'base64').toString('utf-8');
+      const sha = data.sha;
+      let content = "";
+
+      // Si el archivo tiene un tamaño considerable o GitHub decide no retornar el contenido base64 directo,
+      // descargamos el contenido bruto solicitándolo como raw.
+      if (data.content && data.content.trim() !== "") {
+        content = Buffer.from(data.content.replace(/\s/g, ''), 'base64').toString('utf-8');
+      } else {
+        const rawRes = await fetch(url, {
+          headers: {
+            'Authorization': `token ${pat}`,
+            'Accept': 'application/vnd.github.v3.raw',
+            'User-Agent': 'Vercel-Serverless-Backup'
+          }
+        });
+        if (rawRes.ok) {
+          content = await rawRes.text();
+        } else {
+          return res.status(rawRes.status).json({ 
+            error: `Error al descargar el contenido bruto de GitHub: ${rawRes.statusText}` 
+          });
+        }
+      }
       
-      return res.status(200).json({ content, sha: data.sha });
+      return res.status(200).json({ content, sha });
     }
 
     // Acción: Subir Respaldo (POST)
