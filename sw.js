@@ -1,19 +1,58 @@
 /**
- * sw.js — Service Worker para interceptar peticiones del previsualizador.
+ * sw.js — Service Worker para previsualización y soporte offline PWA.
  *
- * Lee directamente de IndexedDB (CodeEditorDB v2) y responde con
- * el contenido vivo/guardado de los archivos con sus tipos MIME correctos.
+ * Implementa una estrategia de caché Network-First agresiva para los recursos
+ * de la aplicación y lee de IndexedDB para responder con el contenido de previsualización.
  */
 
-const DB_NAME    = 'CodeEditorDB';
-const DB_VERSION = 4;
+const DB_NAME     = 'CodeEditorDB';
+const DB_VERSION  = 4;
+const CACHE_NAME  = 'editor-pwa-cache-v1';
+
+const ASSETS_TO_CACHE = [
+  './',
+  'index.html',
+  'manifest.json',
+  'favicon.svg',
+  'css/estilos.css',
+  'js/app.js',
+  'js/utilidades/db.js',
+  'js/utilidades/projects.js',
+  'js/utilidades/fileTree.js',
+  'js/utilidades/runner.js',
+  'js/utilidades/backup.js',
+  'js/utilidades/settings.js',
+  // Monaco Editor CDN
+  'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs/loader.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs/editor/editor.main.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs/editor/editor.main.css',
+  'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs/editor/editor.main.nls.js',
+  // Fuentes premium
+  'https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;1,300;1,400&display=swap'
+];
 
 self.addEventListener('install', (e) => {
-  self.skipWaiting();
+  e.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => {
+      console.log('[SW] Precachando archivos estáticos...');
+      return cache.addAll(ASSETS_TO_CACHE);
+    }).then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {
-  e.waitUntil(self.clients.claim());
+  e.waitUntil(
+    caches.keys().then((cacheNames) => {
+      return Promise.all(
+        cacheNames.map((cacheName) => {
+          if (cacheName !== CACHE_NAME) {
+            console.log('[SW] Eliminando caché antigua:', cacheName);
+            return caches.delete(cacheName);
+          }
+        })
+      );
+    }).then(() => self.clients.claim())
+  );
 });
 
 let _db = null;
@@ -99,17 +138,52 @@ function _dataURLtoBlob(dataurl) {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
 
+  // 1. Si es previsualización de código del usuario, omitir caché de red y leer de IndexedDB
   if (url.pathname.startsWith('/preview-sandboxed/')) {
     e.respondWith(
       _handlePreviewRequest(url).catch(err => {
         console.error('[SW] Error procesando preview:', err);
-        return new Response(`<html>body style="font-family:sans-serif;padding:24px;background:#1e1e1e;color:#ffb4ab"><h2>Error en Service Worker</h2><p>${err.message}</p></body></html>`, {
+        return new Response(`<html><body style="font-family:sans-serif;padding:24px;background:#1e1e1e;color:#ffb4ab"><h2>Error en Service Worker</h2><p>${err.message}</p></body></html>`, {
           status: 500,
           headers: { 'Content-Type': 'text/html' }
         });
       })
     );
+    return;
   }
+
+  // Ignorar peticiones que no sean GET (como las llamadas POST del backup)
+  if (e.request.method !== 'GET') {
+    return;
+  }
+
+  // 2. Estrategia Network-First agresiva para el editor y recursos externos
+  e.respondWith(
+    fetch(e.request)
+      .then((response) => {
+        // Guardamos en caché si es una respuesta válida (200 o status 0 para CORS de CDNs externos)
+        if (response && (response.status === 200 || response.status === 0)) {
+          const responseToCache = response.clone();
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(e.request, responseToCache);
+          });
+        }
+        return response;
+      })
+      .catch((err) => {
+        console.log('[SW] Modo offline o fallo de red para:', e.request.url, '. Recuperando de caché...');
+        return caches.match(e.request).then((cachedResponse) => {
+          if (cachedResponse) {
+            return cachedResponse;
+          }
+          // Si no está en caché y es una petición de navegación HTML, servir index.html
+          if (e.request.mode === 'navigate' || (e.request.headers.get('accept') && e.request.headers.get('accept').includes('text/html'))) {
+            return caches.match('./') || caches.match('index.html');
+          }
+          throw err;
+        });
+      })
+  );
 });
 
 async function _handlePreviewRequest(url) {
