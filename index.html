@@ -24,12 +24,13 @@
 
   <!-- Barra de título / menú superior -->
   <header class="topbar">
+    <button id="btn-menu" class="topbar__menu-btn" title="Mostrar menú">&#9776;</button>
     <span class="topbar__title">Editor de Código</span>
     <div class="topbar__actions">
-      <button id="btn-new-file"   class="topbar__btn" title="Nuevo archivo">&#128196; Archivo</button>
-      <button id="btn-new-folder" class="topbar__btn" title="Nueva carpeta">&#128193; Carpeta</button>
-      <button id="btn-import"     class="topbar__btn" title="Importar archivos">&#128206; Importar</button>
-      <button id="btn-run" class="topbar__btn topbar__btn--run hidden" title="Ejecutar / Previsualizar">&#9654; Ejecutar</button>
+      <button id="btn-new-file"   class="topbar__btn" title="Nuevo archivo">&#128196; <span class="topbar__btn-text">Archivo</span></button>
+      <button id="btn-new-folder" class="topbar__btn" title="Nueva carpeta">&#128193; <span class="topbar__btn-text">Carpeta</span></button>
+      <button id="btn-import"     class="topbar__btn" title="Importar archivos">&#128206; <span class="topbar__btn-text">Importar</span></button>
+      <button id="btn-run" class="topbar__btn topbar__btn--run hidden" title="Ejecutar / Previsualizar">&#9654; <span class="topbar__btn-text">Ejecutar</span></button>
       <button id="btn-settings" class="topbar__btn topbar__btn--settings" title="Ajustes">&#9881;</button>
       <input type="file" id="file-importer" multiple style="display:none" />
     </div>
@@ -54,6 +55,7 @@
         <div class="project-bar__actions">
           <button class="project-bar__btn" id="btn-project-new"    title="Nuevo proyecto">+</button>
           <button class="project-bar__btn" id="btn-project-rename" title="Renombrar proyecto">&#9998;</button>
+          <button class="project-bar__btn" id="btn-project-download" title="Descargar proyecto en ZIP">&#128229;</button>
           <button class="project-bar__btn" id="btn-project-delete" title="Eliminar proyecto">&#10005;</button>
         </div>
       </div>
@@ -128,8 +130,19 @@
     </div>
   </div>
 
+  <!-- Botón flotante para alternar entre modo lectura y edición en pantallas táctiles -->
+  <button id="btn-edit-mode" class="fab-edit-mode hidden" title="Modo Edición">
+    <span id="fab-icon">✏️</span>
+  </button>
+
+  <!-- Fondo oscuro para explorador lateral en móviles -->
+  <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
   <!-- Monaco Editor (CDN) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs/loader.min.js"></script>
+
+  <!-- JSZip para exportar proyectos en ZIP -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 
   <!-- Scripts propios -->
   <script src="js/utilidades/db.js"></script>

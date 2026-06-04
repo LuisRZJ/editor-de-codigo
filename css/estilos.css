@@ -1046,3 +1046,140 @@ body.theme-light {
 .s-select-control option {
   background: var(--bg-panel);
 }
+
+/* ============================================================
+   RESPONSIVIDAD MÓVIL Y SOPORTE TÁCTIL
+   ============================================================ */
+
+/* Botón de menú superior oculto por defecto */
+.topbar__menu-btn {
+  display: none;
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-size: 22px;
+  cursor: pointer;
+  padding: 8px;
+  margin-right: 12px;
+  border-radius: 50%;
+  transition: background 0.2s;
+  align-items: center;
+  justify-content: center;
+  outline: none;
+}
+.topbar__menu-btn:active {
+  background: var(--bg-hover);
+}
+
+/* Backdrop para sidebar en móvil */
+.sidebar-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  z-index: 999;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+.sidebar-backdrop:not(.hidden) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Botón flotante FAB para modo edición/lectura */
+.fab-edit-mode {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 1001; /* Encima del sidebar drawer */
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #0f0f11;
+  border: none;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  cursor: pointer;
+  transition: transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275), background-color 0.2s;
+  outline: none;
+}
+.fab-edit-mode:active {
+  transform: scale(0.9);
+}
+.fab-edit-mode.editing {
+  background: #34a853; /* Verde para checkmark/edición activa */
+  color: white;
+}
+
+/* Permitir scroll horizontal en pestañas */
+.tabs {
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none; /* Firefox */
+}
+.tabs::-webkit-scrollbar {
+  display: none; /* Chrome, Safari, Edge */
+}
+.tab {
+  flex-shrink: 0;
+}
+
+/* Ajustes responsivos para pantallas de tabletas y móviles */
+@media (max-width: 768px) {
+  .topbar {
+    padding: 0 12px;
+  }
+  .topbar__menu-btn {
+    display: inline-flex;
+  }
+  .topbar__title {
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 90px; /* Reducir título en móviles */
+  }
+  .topbar__actions {
+    gap: 4px;
+  }
+  .topbar__btn {
+    padding: 6px 10px;
+    font-size: 14px; /* Agrandar ligeramente para touch target */
+    gap: 0;
+  }
+  .topbar__btn-text {
+    display: none; /* Ocultar textos en móvil, dejar sólo emojis */
+  }
+
+  /* Sidebar tipo Drawer */
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: -280px;
+    width: 280px;
+    height: 100vh;
+    z-index: 1000;
+    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.3);
+    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .sidebar.sidebar--open {
+    transform: translateX(280px);
+  }
+
+  /* Ocultar el resizer en móviles */
+  .resizer {
+    display: none !important;
+  }
+}

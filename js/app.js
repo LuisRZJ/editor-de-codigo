@@ -162,29 +162,51 @@ let Editor;
   let startX     = 0;
   let startWidth = 0;
 
-  resizer.addEventListener('mousedown', (e) => {
+  // Manejadores comunes de arrastre
+  function startDrag(clientX) {
     dragging   = true;
-    startX     = e.clientX;
+    startX     = clientX;
     startWidth = sidebar.offsetWidth;
     resizer.classList.add('dragging');
     document.body.style.cursor    = 'col-resize';
     document.body.style.userSelect = 'none';
-  });
+  }
 
-  document.addEventListener('mousemove', (e) => {
+  function moveDrag(clientX) {
     if (!dragging) return;
-    const delta    = e.clientX - startX;
+    const delta    = clientX - startX;
     const newWidth = Math.min(480, Math.max(120, startWidth + delta));
     sidebar.style.width = `${newWidth}px`;
-  });
+  }
 
-  document.addEventListener('mouseup', () => {
+  function stopDrag() {
     if (!dragging) return;
     dragging = false;
     resizer.classList.remove('dragging');
     document.body.style.cursor     = '';
     document.body.style.userSelect = '';
-  });
+  }
+
+  // Eventos de Mouse
+  resizer.addEventListener('mousedown', (e) => startDrag(e.clientX));
+  document.addEventListener('mousemove', (e) => moveDrag(e.clientX));
+  document.addEventListener('mouseup', stopDrag);
+
+  // Eventos de Touch (Soporte táctil para tablets)
+  resizer.addEventListener('touchstart', (e) => {
+    if (e.touches.length > 0) {
+      startDrag(e.touches[0].clientX);
+    }
+  }, { passive: true });
+  
+  document.addEventListener('touchmove', (e) => {
+    if (dragging && e.touches.length > 0) {
+      moveDrag(e.touches[0].clientX);
+    }
+  }, { passive: true });
+
+  document.addEventListener('touchend', stopDrag);
+  document.addEventListener('touchcancel', stopDrag);
 })();
 
 
@@ -208,10 +230,10 @@ require(['vs/editor/editor.main'], async function () {
   /* ------ Inicializar Editor con Monaco ------ */
   Editor = (() => {
     const tabsContainer  = document.getElementById('tabs-container');
-    const placeholder    = document.getElementById('editor-placeholder');
     const monacoEl       = document.getElementById('monaco-container');
     const previewEl      = document.getElementById('preview-container');
     const imageViewer    = document.getElementById('image-viewer');
+    const placeholder    = document.getElementById('editor-placeholder');
     const imgPreviewEl   = document.getElementById('img-preview');
     const imgInfoEl      = document.getElementById('img-info');
     const btnRun         = document.getElementById('btn-run');
@@ -220,6 +242,29 @@ require(['vs/editor/editor.main'], async function () {
     const _open       = new Map();
     const _saveTimers = new Map();
     let   _activeId   = null;
+
+    // Variables de responsividad móvil y touch
+    const isTouch = 'ontouchstart' in window;
+    const btnEditMode = document.getElementById('btn-edit-mode');
+    const fabIcon = document.getElementById('fab-icon');
+    let isEditingMode = false;
+
+    function _updateTouchUI(id) {
+      if (!isTouch || !btnEditMode || !fabIcon) return;
+      const slot = _open.get(id);
+      if (slot && slot.type === 'file') {
+        btnEditMode.classList.remove('hidden');
+        btnEditMode.style.display = 'flex';
+        
+        isEditingMode = false;
+        _editor.updateOptions({ readOnly: true, domReadOnly: true });
+        fabIcon.textContent = '✏️';
+        btnEditMode.classList.remove('editing');
+      } else {
+        btnEditMode.classList.add('hidden');
+        btnEditMode.style.display = 'none';
+      }
+    }
 
     async function getFontSize() {
       try {
@@ -429,7 +474,13 @@ require(['vs/editor/editor.main'], async function () {
         monacoEl.classList.remove('hidden');
         _editor.setModel(slot.model);
         if (slot.viewState) _editor.restoreViewState(slot.viewState);
-        _editor.focus();
+        
+        if (isTouch) {
+          _updateTouchUI(id);
+        } else {
+          _editor.updateOptions({ readOnly: false, domReadOnly: false });
+          _editor.focus();
+        }
         _updateRunBtn(id);
       }
     }
@@ -437,6 +488,10 @@ require(['vs/editor/editor.main'], async function () {
     function closeTab(id) {
       const slot = _open.get(id);
       if (!slot) return;
+      
+      if (isTouch && _activeId === id) {
+        _updateTouchUI(null);
+      }
 
       if (slot.type === 'file') {
         // Guardar inmediatamente si hay cambios pendientes
@@ -599,6 +654,28 @@ require(['vs/editor/editor.main'], async function () {
       });
     })();
 
+    // Vincular evento clic del FAB para modo edición/lectura
+    if (isTouch && btnEditMode && fabIcon) {
+      btnEditMode.addEventListener('click', () => {
+        if (!_activeId) return;
+        const slot = _open.get(_activeId);
+        if (!slot || slot.type !== 'file') return;
+
+        isEditingMode = !isEditingMode;
+        if (isEditingMode) {
+          _editor.updateOptions({ readOnly: false, domReadOnly: false });
+          fabIcon.textContent = '✔️';
+          btnEditMode.classList.add('editing');
+          _editor.focus();
+        } else {
+          _editor.updateOptions({ readOnly: true, domReadOnly: true });
+          fabIcon.textContent = '✏️';
+          btnEditMode.classList.remove('editing');
+          if (document.activeElement) document.activeElement.blur();
+        }
+      });
+    }
+
     return { openFile, activateTab, closeTab, closeByIdPrefix, closeAll, forceSaveAll, navigatePreview, getFontSize, setFontSize };
 
     async function setFontSize(size) {
@@ -680,6 +757,9 @@ require(['vs/editor/editor.main'], async function () {
       previewEl.innerHTML = '';
       placeholder.style.display = '';
       btnRun.classList.add('hidden');
+      if (isTouch) {
+        _updateTouchUI(null);
+      }
     }
   })();
   window.Editor = Editor;
@@ -844,8 +924,118 @@ require(['vs/editor/editor.main'], async function () {
     }
   });
 
+  document.getElementById('btn-project-download').addEventListener('click', async () => {
+    const active = Projects.getActive();
+    if (!active) {
+      await Modal.confirm("No hay ningún proyecto activo para descargar.");
+      return;
+    }
+
+    try {
+      // 1. Obtener todas las entradas del proyecto activo
+      const entries = await DB.getAllByProject(active.id);
+      if (!entries.length) {
+        await Modal.confirm("El proyecto está vacío.");
+        return;
+      }
+
+      // 2. Crear mapa para resolver parentId rápidamente
+      const entriesMap = new Map(entries.map(e => [e.id, e]));
+      const rootId = 'root-' + active.id;
+
+      // Función recursiva para obtener la ruta completa del archivo/carpeta
+      function getFullPath(id) {
+        if (!id || id === rootId) return '';
+        const e = entriesMap.get(id);
+        if (!e) return '';
+        const parent = getFullPath(e.parentId);
+        return parent ? `${parent}/${e.name}` : e.name;
+      }
+
+      // 3. Inicializar JSZip
+      const zip = new JSZip();
+      const foldersCreated = new Set();
+
+      for (const entry of entries) {
+        // Ignorar la raíz virtual
+        if (entry.id === rootId) continue;
+
+        const path = getFullPath(entry.id);
+        if (!path) continue;
+
+        if (entry.type === 'folder') {
+          // Agregar carpeta al zip si no se ha creado antes
+          if (!foldersCreated.has(path)) {
+            zip.folder(path);
+            foldersCreated.add(path);
+          }
+        } else if (entry.type === 'file') {
+          // Es un archivo, verificar si es una imagen codificada como DataURL
+          if (entry.content && entry.content.startsWith('data:')) {
+            try {
+              // Extraer el base64 de la imagen
+              const base64Data = entry.content.split(',')[1];
+              zip.file(path, base64Data, { base64: true });
+            } catch (err) {
+              console.error(`Error al empaquetar imagen ${entry.name}:`, err);
+              zip.file(path, entry.content || '');
+            }
+          } else {
+            // Guardar como texto normal
+            zip.file(path, entry.content || '');
+          }
+        }
+      }
+
+      // 4. Generar el archivo comprimido y descargarlo
+      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      const downloadUrl = URL.createObjectURL(zipBlob);
+      const downloadLink = document.createElement('a');
+      downloadLink.href = downloadUrl;
+      downloadLink.download = `${active.name.replace(/[\s\t\n/]+/g, '_')}.zip`;
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      
+      // Limpieza
+      document.body.removeChild(downloadLink);
+      URL.revokeObjectURL(downloadUrl);
+
+    } catch (err) {
+      console.error("Error al generar descarga en ZIP:", err);
+      await Modal.confirm(`Ocurrió un error al generar la descarga: ${err.message}`);
+    }
+  });
+
+  /* ------ Eventos de Responsividad Móvil (Sidebar Cajón) ------ */
+  const btnMenu = document.getElementById('btn-menu');
+  const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+  const sidebar = document.querySelector('.sidebar');
+
+  if (btnMenu && sidebar && sidebarBackdrop) {
+    btnMenu.addEventListener('click', (e) => {
+      e.stopPropagation();
+      sidebar.classList.toggle('sidebar--open');
+      sidebarBackdrop.classList.toggle('hidden');
+    });
+
+    sidebarBackdrop.addEventListener('click', () => {
+      sidebar.classList.remove('sidebar--open');
+      sidebarBackdrop.classList.add('hidden');
+    });
+  }
+
+  function closeSidebarMobile() {
+    if (window.innerWidth <= 768 && sidebar && sidebarBackdrop) {
+      sidebar.classList.remove('sidebar--open');
+      sidebarBackdrop.classList.add('hidden');
+    }
+  }
+
   /* ------ Conectar árbol → editor y renderizar ------ */
-  FileTree.onOpenFile((entry) => Editor.openFile(entry));
+  FileTree.onOpenFile((entry) => {
+    Editor.openFile(entry);
+    closeSidebarMobile();
+  });
   await Projects.init();
   await FileTree.refresh();
 
