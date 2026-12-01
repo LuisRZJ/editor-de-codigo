@@ -86,14 +86,16 @@ const Modal = (() => {
   inputEl.insertAdjacentElement('afterend', selectEl);
 
   let _resolve = null;
-  let _mode    = 'prompt'; // 'prompt' | 'confirm' | 'select'
+  let _mode    = 'prompt';
 
   function _open(title, defaultValue, mode, options = []) {
+    if (_resolve) _close(null);
     _mode = mode;
     titleEl.textContent = title;
 
     inputEl.style.display  = mode === 'prompt' ? '' : 'none';
     selectEl.style.display = mode === 'select' ? '' : 'none';
+    btnCancel.hidden = mode === 'notice';
 
     if (mode === 'prompt') {
       inputEl.value = defaultValue || '';
@@ -141,6 +143,7 @@ const Modal = (() => {
     prompt:  (title, defaultValue = '') => _open(title, defaultValue, 'prompt'),
     confirm: (title)                    => _open(title, '',           'confirm'),
     select:  (title, options)           => _open(title, '',           'select', options),
+    notice:  (title)                    => _open(title, '',           'notice'),
   };
 })();
 
@@ -238,10 +241,9 @@ require(['vs/editor/editor.main'], async function () {
     const imgInfoEl      = document.getElementById('img-info');
     const btnRun         = document.getElementById('btn-run');
 
-    // fileId → { tab, model|iframe, entry, viewState, type: 'file'|'preview' }
-    const _open       = new Map();
-    const _saveTimers = new Map();
+    const _open = new Map();
     let   _activeId   = null;
+    let _blocking = false;
 
     // Variables de responsividad móvil y touch
     const isTouch = 'ontouchstart' in window;
@@ -299,11 +301,7 @@ require(['vs/editor/editor.main'], async function () {
       if (!_activeId) return;
       const slot = _open.get(_activeId);
       if (!slot || slot.type !== 'file') return;
-      const label = slot.tab.querySelector('.tab__label');
-      if (!label.textContent.startsWith('● ')) {
-        label.textContent = '● ' + slot.entry.name;
-      }
-      _scheduleSave(_activeId);
+      _scheduleSave(slot);
     });
 
     // ── Utilidades ────────────────────────────────────────────
@@ -349,25 +347,41 @@ require(['vs/editor/editor.main'], async function () {
       return map[ext] || 'plaintext';
     }
 
-    const _IMAGE_EXTS = new Set(['png','jpg','jpeg','gif','webp','bmp','ico','avif','tiff','tif']);
-    function _isImage(name) {
-      const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
-      return _IMAGE_EXTS.has(ext);
+    function _updateSaveLabel(slot) {
+      const dirty = slot.model.getVersionId() !== slot.savedVersion;
+      const label = slot.tab.querySelector('.tab__label');
+      label.textContent = (slot.saveError ? '⚠ ' : dirty ? '● ' : '') + slot.entry.name;
+      slot.tab.title = slot.saveError ? `Error al guardar: ${slot.saveError.message}` : dirty ? 'Cambios pendientes' : '';
     }
 
-    function _scheduleSave(id) {
-      if (_saveTimers.has(id)) clearTimeout(_saveTimers.get(id));
-      _saveTimers.set(id, setTimeout(async () => {
-        const slot = _open.get(id);
-        if (!slot) return;
-        await DB.saveContent(id, slot.model.getValue());
-        _saveTimers.delete(id);
-        // Quitar indicador de modificado
-        const label = slot.tab.querySelector('.tab__label');
-        if (label.textContent.startsWith('● ')) {
-          label.textContent = slot.entry.name;
+    function _scheduleSave(slot) {
+      clearTimeout(slot.saveTimer);
+      _updateSaveLabel(slot);
+      slot.saveTimer = setTimeout(() => {
+        _flushSlot(slot).catch(err => console.error('Error al guardar el archivo:', err));
+      }, 600);
+    }
+
+    async function _flushSlot(slot) {
+      clearTimeout(slot.saveTimer);
+      while (_open.get(slot.entry.id) === slot && slot.model.getVersionId() !== slot.savedVersion) {
+        if (!slot.saving) {
+          const version = slot.model.getVersionId();
+          slot.saving = DB.saveContent(slot.entry.id, slot.model.getValue())
+            .then(() => {
+              slot.savedVersion = version;
+              slot.saveError = null;
+            }, err => {
+              slot.saveError = err;
+              throw new Error(`No se pudo guardar «${slot.entry.name}». ${err.message}`, { cause: err });
+            })
+            .finally(() => {
+              slot.saving = null;
+              if (_open.get(slot.entry.id) === slot) _updateSaveLabel(slot);
+            });
         }
-      }, 600));
+        await slot.saving;
+      }
     }
 
     function _createTab(entry, isPreview = false) {
@@ -383,7 +397,15 @@ require(['vs/editor/editor.main'], async function () {
       closeBtn.className   = 'tab__close';
       closeBtn.title       = 'Cerrar';
       closeBtn.textContent = '×';
-      closeBtn.addEventListener('click', (e) => { e.stopPropagation(); closeTab(entry.id); });
+      closeBtn.addEventListener('click', async e => {
+        e.stopPropagation();
+        if (_blocking) return;
+        try {
+          await closeTab(entry.id);
+        } catch (err) {
+          await Modal.notice(err.message);
+        }
+      });
 
       tab.append(label, closeBtn);
       tab.addEventListener('click', () => activateTab(entry.id));
@@ -394,11 +416,12 @@ require(['vs/editor/editor.main'], async function () {
     // ── API pública ───────────────────────────────────────────
 
     function openFile(entry) {
+      if (_blocking) return;
       if (_open.has(entry.id)) { activateTab(entry.id); return; }
 
-      if (_isImage(entry.name)) {
+      if (ProjectFiles.binary(entry)) {
         const tab = _createTab(entry);
-        _open.set(entry.id, { tab, entry, type: 'image' });
+        _open.set(entry.id, { tab, entry, type: 'binary' });
         activateTab(entry.id);
         return;
       }
@@ -408,38 +431,36 @@ require(['vs/editor/editor.main'], async function () {
         || monaco.editor.createModel(entry.content || '', _detectLanguage(entry.name), uri);
 
       const tab = _createTab(entry);
-      _open.set(entry.id, { tab, model, entry, viewState: null, type: 'file' });
+      _open.set(entry.id, { tab, model, entry, viewState: null, type: 'file', savedVersion: model.getVersionId() });
       activateTab(entry.id);
     }
 
-    function _renderImageViewer(entry) {
-      const src = entry.content || '';
-      imgPreviewEl.src = src;
+    function _renderBinaryViewer(entry) {
+      const { mime, base64 } = ProjectFiles.binary(entry);
+      const isImage = mime?.startsWith('image/');
+      imgPreviewEl.hidden = !isImage;
+      imgPreviewEl.removeAttribute('src');
       imgPreviewEl.alt = entry.name;
-      imgInfoEl.textContent = entry.name;
-      imgPreviewEl.onload = () => {
-        let sizeStr = '';
-        if (src.startsWith('data:') && src.includes(',')) {
-          const bytes = Math.round(src.split(',')[1].length * 0.75);
-          sizeStr = bytes < 1024       ? `${bytes} B`
-                  : bytes < 1048576    ? `${(bytes/1024).toFixed(1)} KB`
-                  : `${(bytes/1048576).toFixed(2)} MB`;
-        }
-        imgInfoEl.textContent =
-          `${entry.name}  ·  ${imgPreviewEl.naturalWidth}×${imgPreviewEl.naturalHeight} px` +
-          (sizeStr ? `  ·  ${sizeStr}` : '');
-      };
+      const size = Math.floor(base64.replace(/=+$/, '').length * 0.75);
+      const sizeLabel = size < 1024 ? `${size} B` : size < 1048576 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1048576).toFixed(2)} MB`;
+      imgInfoEl.textContent = `${entry.name}  ·  ${isImage ? sizeLabel : `Archivo binario · ${sizeLabel}`}`;
+      imgPreviewEl.onload = null;
+      if (isImage) {
+        imgPreviewEl.onload = () => {
+          imgInfoEl.textContent = `${entry.name}  ·  ${imgPreviewEl.naturalWidth}×${imgPreviewEl.naturalHeight} px  ·  ${sizeLabel}`;
+        };
+        imgPreviewEl.src = `data:${mime};base64,${base64}`;
+      }
     }
 
     function _updateRunBtn(id) {
       const slot = _open.get(id);
       if (!slot || slot.type !== 'file') { btnRun.classList.add('hidden'); return; }
-      const ext = slot.entry.name.includes('.') ? slot.entry.name.split('.').pop().toLowerCase() : '';
-      (ext === 'html' || ext === 'svg') ? btnRun.classList.remove('hidden') : btnRun.classList.add('hidden');
+      btnRun.classList.toggle('hidden', !Runner.isDocument(slot.entry));
     }
 
     function activateTab(id) {
-      if (_activeId === id) return;
+      if (_blocking || _activeId === id) return;
 
       // Guardar estado de vista del editor anterior (sólo para pestañas de archivo)
       if (_activeId) {
@@ -462,11 +483,11 @@ require(['vs/editor/editor.main'], async function () {
         previewEl.querySelectorAll('.preview-frame').forEach(f => f.style.display = 'none');
         slot.iframe.style.display = 'block';
         btnRun.classList.add('hidden');
-      } else if (slot.type === 'image') {
+      } else if (slot.type === 'binary') {
         monacoEl.classList.add('hidden');
         previewEl.classList.add('hidden');
         imageViewer.classList.remove('hidden');
-        _renderImageViewer(slot.entry);
+        _renderBinaryViewer(slot.entry);
         btnRun.classList.add('hidden');
       } else {
         previewEl.classList.add('hidden');
@@ -485,37 +506,35 @@ require(['vs/editor/editor.main'], async function () {
       }
     }
 
-    function closeTab(id) {
+    async function closeTab(id) {
+      const slot = _open.get(id);
+      if (slot?.type === 'file') await _flushSlot(slot);
+      _discardTab(id);
+    }
+
+    function _discardTab(id) {
       const slot = _open.get(id);
       if (!slot) return;
-      
-      if (isTouch && _activeId === id) {
-        _updateTouchUI(null);
+
+      const wasActive = _activeId === id;
+      if (wasActive) {
+        _activeId = null;
+        if (isTouch) _updateTouchUI(null);
       }
+      _open.delete(id);
+      slot.tab.remove();
 
       if (slot.type === 'file') {
-        // Guardar inmediatamente si hay cambios pendientes
-        if (_saveTimers.has(id)) {
-          clearTimeout(_saveTimers.get(id));
-          DB.saveContent(id, slot.model.getValue());
-          _saveTimers.delete(id);
-        }
+        const attached = _editor.getModel() === slot.model;
+        if (attached) _editor.setModel(null);
+        clearTimeout(slot.saveTimer);
         slot.model.dispose();
-        // Cerrar vista previa asociada si existe
-        const prevId = 'preview:' + id;
-        if (_open.has(prevId)) closeTab(prevId);
+        _discardTab('preview:' + id);
       } else if (slot.type === 'preview') {
-        // Pestaña de vista previa: limpiar y quitar el iframe
-        slot.iframe.srcdoc = '';
         slot.iframe.remove();
       }
-      // type 'image': nada extra que liberar
 
-      slot.tab.remove();
-      _open.delete(id);
-
-      if (_activeId === id) {
-        _activeId = null;
+      if (wasActive && !_activeId) {
         const remaining = [..._open.keys()];
         if (remaining.length) {
           activateTab(remaining[remaining.length - 1]);
@@ -530,74 +549,68 @@ require(['vs/editor/editor.main'], async function () {
       }
     }
 
-    function closeByIdPrefix(deletedId) {
-      for (const id of [..._open.keys()]) {
-        const slot = _open.get(id);
-        if (id === deletedId || id.startsWith(deletedId) ||
-            (slot && slot.type === 'preview' && slot.sourceId === deletedId)) {
-          closeTab(id);
-        }
+    function closeDeleted(ids) {
+      const deleted = new Set(ids);
+      for (const [id, slot] of _open) {
+        if (deleted.has(id) || (slot.type === 'preview' && deleted.has(slot.sourceId))) _discardTab(id);
       }
+      if (!_activeId && _open.size) activateTab([..._open.keys()].at(-1));
+    }
+
+    function updateEntry(entry) {
+      const slot = _open.get(entry.id);
+      if (!slot) return;
+      slot.entry = entry;
+      if (slot.type === 'file') {
+        monaco.editor.setModelLanguage(slot.model, _detectLanguage(entry.name));
+        _updateSaveLabel(slot);
+      } else {
+        slot.tab.querySelector('.tab__label').textContent = entry.name;
+        if (_activeId === entry.id) _renderBinaryViewer(entry);
+      }
+      if (_activeId === entry.id) _updateRunBtn(entry.id);
+    }
+
+    function showPreview(slot, entry, preview) {
+      slot.sourceId = entry.id;
+      slot.preview = preview;
+      slot.tab.querySelector('.tab__label').textContent = '▶ ' + entry.name;
+      slot.iframe.srcdoc = preview.srcdoc;
     }
 
     async function runPreview(sourceId) {
       const sourceSlot = _open.get(sourceId);
-      if (!sourceSlot || sourceSlot.type !== 'file') return;
+      if (sourceSlot?.type !== 'file' || _blocking) return;
 
-      // 1. Forzar el guardado inmediato en IndexedDB
-      await forceSaveAll();
+      const { entry, preview } = await withSavedFiles(async () => {
+        const entry = await DB.getEntry(sourceId);
+        return { entry, preview: await Runner.prepare(entry) };
+      });
+      if (_open.get(sourceId) !== sourceSlot) return;
 
       const prevId = 'preview:' + sourceId;
-      const ext = sourceSlot.entry.name.includes('.')
-        ? sourceSlot.entry.name.split('.').pop().toLowerCase() : '';
-
-      const useSW = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
-      
-      let iframeSrc = '';
-      let iframeSrcdoc = '';
-
-      if (useSW && ext !== 'svg') {
-        const relativePath = await Runner.getPath(sourceId);
-        const projectId = Projects.getActive().id;
-        iframeSrc = `/preview-sandboxed/${projectId}/${relativePath}`;
-      } else {
-        const liveContent = sourceSlot.model.getValue();
-        const liveEntry   = { ...sourceSlot.entry, content: liveContent };
-        iframeSrcdoc = (ext === 'svg') ? liveContent : await Runner.buildSrcdoc(liveEntry);
+      let slot = _open.get(prevId);
+      if (!slot) {
+        const tab = _createTab({ id: prevId, name: entry.name }, true);
+        const iframe = document.createElement('iframe');
+        iframe.className = 'preview-frame';
+        iframe.title = 'Vista previa del proyecto';
+        iframe.referrerPolicy = 'no-referrer';
+        iframe.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock');
+        slot = { tab, iframe, type: 'preview' };
+        _open.set(prevId, slot);
+        previewEl.appendChild(iframe);
       }
-
-      if (_open.has(prevId)) {
-        const slot = _open.get(prevId);
-        if (useSW && ext !== 'svg') {
-          slot.iframe.removeAttribute('srcdoc');
-          slot.iframe.src = iframeSrc;
-        } else {
-          slot.iframe.removeAttribute('src');
-          slot.iframe.srcdoc = iframeSrcdoc;
-        }
-        activateTab(prevId);
-        return;
-      }
-
-      const tab    = _createTab({ id: prevId, name: '▶ ' + sourceSlot.entry.name }, true);
-      const iframe = document.createElement('iframe');
-      iframe.className = 'preview-frame';
-      iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-pointer-lock');
-      
-      if (useSW && ext !== 'svg') {
-        iframe.src = iframeSrc;
-      } else {
-        iframe.srcdoc = iframeSrcdoc;
-      }
-      
-      previewEl.appendChild(iframe);
-
-      _open.set(prevId, { tab, iframe, entry: sourceSlot.entry, type: 'preview', sourceId });
+      showPreview(slot, entry, preview);
       activateTab(prevId);
     }
 
-    btnRun.addEventListener('click', () => {
-      if (_activeId) runPreview(_activeId);
+    btnRun.addEventListener('click', async () => {
+      try {
+        if (_activeId) await runPreview(_activeId);
+      } catch (err) {
+        await Modal.notice(err.message);
+      }
     });
 
     // ── Drag & drop de pestañas ───────────────────────────────
@@ -657,6 +670,7 @@ require(['vs/editor/editor.main'], async function () {
     // Vincular evento clic del FAB para modo edición/lectura
     if (isTouch && btnEditMode && fabIcon) {
       btnEditMode.addEventListener('click', () => {
+        if (_blocking) return;
         if (!_activeId) return;
         const slot = _open.get(_activeId);
         if (!slot || slot.type !== 'file') return;
@@ -676,7 +690,7 @@ require(['vs/editor/editor.main'], async function () {
       });
     }
 
-    return { openFile, activateTab, closeTab, closeByIdPrefix, closeAll, forceSaveAll, navigatePreview, getFontSize, setFontSize };
+    return { openFile, closeDeleted, closeAll, withSavedFiles, forceSaveAll, handlePreviewMessage, updateEntry, getFontSize, setFontSize };
 
     async function setFontSize(size) {
       const newSize = Math.max(8, Math.min(30, parseInt(size) || 14));
@@ -686,76 +700,75 @@ require(['vs/editor/editor.main'], async function () {
       _editor.updateOptions({ fontSize: newSize });
     }
 
-    async function navigatePreview(previewId, targetEntry) {
-      const slot = _open.get(previewId);
-      if (!slot || slot.type !== 'preview') return;
+    async function handlePreviewMessage(event) {
+      const { data, origin, source, ports } = event;
+      if (origin !== 'null' || !['preview-resource', 'preview-navigate'].includes(data?.type) ||
+          typeof data.token !== 'string') return;
+      const slot = [..._open.values()].find(slot => slot.type === 'preview' && source === slot.iframe.contentWindow);
+      if (!slot || data.token !== slot.preview?.token) return;
 
-      await forceSaveAll();
-
-      const ext = targetEntry.name.includes('.')
-        ? targetEntry.name.split('.').pop().toLowerCase() : '';
-
-      const useSW = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
-
-      if (useSW && ext !== 'svg') {
-        const relativePath = await Runner.getPath(targetEntry.id);
-        const projectId = Projects.getActive().id;
-        slot.iframe.removeAttribute('srcdoc');
-        slot.iframe.src = `/preview-sandboxed/${projectId}/${relativePath}`;
-      } else {
-        const liveEntry = { ...targetEntry };
-        const openSlot = _open.get(targetEntry.id);
-        if (openSlot && openSlot.type === 'file') {
-          liveEntry.content = openSlot.model.getValue();
-        } else {
-          const dbEntry = await DB.getEntry(targetEntry.id);
-          liveEntry.content = dbEntry ? dbEntry.content : '';
+      if (data.type === 'preview-resource') {
+        if (!ports[0]) return;
+        try {
+          ports[0].postMessage(Runner.resource(slot.preview.project, data.href, data.method));
+        } catch {
+          ports[0].postMessage({ status: 500, body: null });
+        } finally {
+          ports[0].close();
         }
-        const srcdoc = (ext === 'svg') ? liveEntry.content : await Runner.buildSrcdoc(liveEntry);
-        slot.iframe.removeAttribute('src');
-        slot.iframe.srcdoc = srcdoc;
+        return;
       }
 
-      slot.sourceId = targetEntry.id;
-      slot.tab.querySelector('.tab__label').textContent = '▶ ' + targetEntry.name;
+      if (_blocking || _open.get(_activeId) !== slot) return;
+
+      try {
+        const next = await withSavedFiles(async () => {
+          const target = Runner.resolveRelativeEntry(slot.preview.project, data.href);
+          const entry = target ? await DB.getEntry(target.id) : null;
+          return Runner.isDocument(entry) ? { entry, preview: await Runner.prepare(entry) } : null;
+        });
+        if (next && _open.get(_activeId) === slot) showPreview(slot, next.entry, next.preview);
+      } catch (err) {
+        await Modal.notice(err.message);
+      }
     }
 
     async function forceSaveAll() {
-      const promises = [];
-      for (const [id, timer] of _saveTimers) {
-        clearTimeout(timer);
-        _saveTimers.delete(id);
-        const slot = _open.get(id);
-        if (slot && slot.type === 'file') {
-          const p = DB.saveContent(id, slot.model.getValue()).then(() => {
-            const label = slot.tab.querySelector('.tab__label');
-            if (label.textContent.startsWith('● ')) {
-              label.textContent = slot.entry.name;
-            }
-          });
-          promises.push(p);
-        }
+      const files = [..._open.values()].filter(slot => slot.type === 'file');
+      const results = await Promise.allSettled(files.map(_flushSlot));
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    }
+
+    async function withSavedFiles(action) {
+      if (_blocking) throw new Error('Espera a que termine la operación en curso.');
+      _blocking = true;
+      const { readOnly, domReadOnly } = _editor.getRawOptions();
+      _editor.updateOptions({ readOnly: true, domReadOnly: true });
+      try {
+        await forceSaveAll();
+        return await action();
+      } finally {
+        _blocking = false;
+        _editor.updateOptions({ readOnly: !!readOnly, domReadOnly: !!domReadOnly });
       }
-      await Promise.all(promises);
     }
 
     function closeAll() {
-      // Close all tabs and reset editor state
-      for (const [id, slot] of _open) {
+      _activeId = null;
+      _editor.setModel(null);
+      for (const slot of _open.values()) {
         slot.tab.remove();
+        clearTimeout(slot.saveTimer);
         if (slot.type === 'file' && slot.model) slot.model.dispose();
         if (slot.type === 'preview' && slot.iframe) slot.iframe.remove();
       }
       _open.clear();
-      _saveTimers.forEach(t => clearTimeout(t));
-      _saveTimers.clear();
-      _activeId = null;
-      _editor.setModel(null);
       monacoEl.classList.add('hidden');
       previewEl.classList.add('hidden');
       imageViewer.classList.add('hidden');
       previewEl.innerHTML = '';
-      placeholder.style.display = '';
+      placeholder.classList.remove('hidden');
       btnRun.classList.add('hidden');
       if (isTouch) {
         _updateTouchUI(null);
@@ -796,92 +809,39 @@ require(['vs/editor/editor.main'], async function () {
       const files = [...importInput.files];
       importInput.value = '';
       if (!files.length) return;
-      
-      const relativePathSample = files[0].webkitRelativePath || '';
-      const isFolderImport = relativePathSample.includes('/');
-      let folderName = '';
-      if (isFolderImport) {
-        folderName = relativePathSample.split('/')[0];
-      }
 
-      let importOption = 'current';
-      if (isFolderImport) {
-        importOption = await Modal.select(`¿Cómo deseas importar la carpeta "${folderName}"?`, [
-          { value: 'current', label: '📥 Agregar al proyecto actual' },
-          { value: 'new', label: '🆕 Importar como un proyecto nuevo' }
-        ]);
-        if (!importOption) return;
-      }
+      const relativePath = files[0].webkitRelativePath;
+      const folderName = relativePath?.includes('/') ? relativePath.split('/')[0] : '';
+      const option = folderName ? await Modal.select(`¿Cómo deseas importar la carpeta "${folderName}"?`, [
+        { value: 'current', label: 'Agregar al proyecto actual' },
+        { value: 'new', label: 'Importar como un proyecto nuevo' },
+      ]) : 'current';
+      if (!option) return;
 
-      let rootId;
-      if (importOption === 'new') {
-        const newProject = await Projects.create(folderName);
-        rootId = 'root-' + newProject.id;
-      } else {
-        rootId = Projects.getActiveRootId();
-      }
-
-      const IMG = new Set(['png','jpg','jpeg','gif','webp','bmp','ico','avif','tiff','tif']);
-      const createdFolders = new Map();
-
-      for (const file of files) {
-        const ext = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : '';
-        
-        let parentId = rootId;
-        let relativePath = file.webkitRelativePath || '';
-        
-        if (isFolderImport && relativePath.includes('/')) {
-          if (importOption === 'new') {
-            const firstSlashIdx = relativePath.indexOf('/');
-            relativePath = relativePath.slice(firstSlashIdx + 1);
-          }
-          
-          if (relativePath.includes('/')) {
-            const parts = relativePath.split('/');
-            parts.pop(); // Quitar nombre de archivo
-            
-            let currentParentId = rootId;
-            let currentPathAccum = '';
-            
-            for (const folderName of parts) {
-              currentPathAccum = currentPathAccum ? `${currentPathAccum}/${folderName}` : folderName;
-              
-              if (createdFolders.has(currentPathAccum)) {
-                currentParentId = createdFolders.get(currentPathAccum);
-              } else {
-                const children = await DB.getChildren(currentParentId);
-                const existingFolder = children.find(c => c.type === 'folder' && c.name === folderName);
-                
-                if (existingFolder) {
-                  currentParentId = existingFolder.id;
-                } else {
-                  const newFolder = await DB.create('folder', folderName, currentParentId);
-                  currentParentId = newFolder.id;
-                }
-                createdFolders.set(currentPathAccum, currentParentId);
-              }
-            }
-            parentId = currentParentId;
-          }
+      const rootId = Projects.getActiveRootId();
+      try {
+        const imported = [];
+        for (const file of files) {
+          const path = (file.webkitRelativePath || file.name).split('/');
+          if (option === 'new') path.shift();
+          imported.push({ path, ...await ProjectFiles.read(file) });
         }
-
-        const content = await new Promise((res, rej) => {
-          const fr = new FileReader();
-          fr.onload  = () => res(fr.result);
-          fr.onerror = () => rej(fr.error);
-          IMG.has(ext) ? fr.readAsDataURL(file) : fr.readAsText(file);
-        });
-        
-        await DB.create('file', file.name, parentId, content);
+        if (option === 'new') await Projects.create(folderName, imported);
+        else {
+          await DB.importFiles(rootId, imported);
+          if (rootId === Projects.getActiveRootId()) await FileTree.refresh();
+        }
+      } catch (err) {
+        await Modal.notice(`No se pudo importar: ${err.message}`);
       }
-      await FileTree.refresh();
     });
   })();
 
   /* ------ Evento: entrada eliminada desde el árbol ------ */
   document.addEventListener('entry-deleted', (e) => {
-    Editor.closeByIdPrefix(e.detail.id);
+    Editor.closeDeleted(e.detail.ids);
   });
+  document.addEventListener('entry-renamed', e => Editor.updateEntry(e.detail));
 
   /* ------ Evento: proyecto cambiado ------ */
   document.addEventListener('project-changed', async () => {
@@ -902,8 +862,11 @@ require(['vs/editor/editor.main'], async function () {
   document.getElementById('btn-project-new').addEventListener('click', async () => {
     const name = await Modal.prompt('Nombre del nuevo proyecto:');
     if (!name || !name.trim()) return;
-    await Projects.create(name.trim());
-    await FileTree.refresh();
+    try {
+      await Projects.create(name.trim());
+    } catch (err) {
+      await Modal.notice(err.message);
+    }
   });
 
   document.getElementById('btn-project-rename').addEventListener('click', async () => {
@@ -920,7 +883,7 @@ require(['vs/editor/editor.main'], async function () {
     try {
       await Projects.remove(active.id);
     } catch (err) {
-      await Modal.confirm(`Error: ${err.message}`);
+      await Modal.notice(`Error: ${err.message}`);
     }
   });
 
@@ -932,58 +895,21 @@ require(['vs/editor/editor.main'], async function () {
     }
 
     try {
-      // 1. Obtener todas las entradas del proyecto activo
-      const entries = await DB.getAllByProject(active.id);
-      if (!entries.length) {
-        await Modal.confirm("El proyecto está vacío.");
+      const entries = await Editor.withSavedFiles(() => DB.getAllByProject(active.id));
+      const { byPath } = ProjectFiles.paths(entries, active.id);
+      if (!byPath.size) {
+        await Modal.notice('El proyecto está vacío.');
         return;
       }
 
-      // 2. Crear mapa para resolver parentId rápidamente
-      const entriesMap = new Map(entries.map(e => [e.id, e]));
-      const rootId = 'root-' + active.id;
-
-      // Función recursiva para obtener la ruta completa del archivo/carpeta
-      function getFullPath(id) {
-        if (!id || id === rootId) return '';
-        const e = entriesMap.get(id);
-        if (!e) return '';
-        const parent = getFullPath(e.parentId);
-        return parent ? `${parent}/${e.name}` : e.name;
-      }
-
-      // 3. Inicializar JSZip
       const zip = new JSZip();
-      const foldersCreated = new Set();
-
-      for (const entry of entries) {
-        // Ignorar la raíz virtual
-        if (entry.id === rootId) continue;
-
-        const path = getFullPath(entry.id);
-        if (!path) continue;
-
+      for (const [path, entry] of byPath) {
         if (entry.type === 'folder') {
-          // Agregar carpeta al zip si no se ha creado antes
-          if (!foldersCreated.has(path)) {
-            zip.folder(path);
-            foldersCreated.add(path);
-          }
-        } else if (entry.type === 'file') {
-          // Es un archivo, verificar si es una imagen codificada como DataURL
-          if (entry.content && entry.content.startsWith('data:')) {
-            try {
-              // Extraer el base64 de la imagen
-              const base64Data = entry.content.split(',')[1];
-              zip.file(path, base64Data, { base64: true });
-            } catch (err) {
-              console.error(`Error al empaquetar imagen ${entry.name}:`, err);
-              zip.file(path, entry.content || '');
-            }
-          } else {
-            // Guardar como texto normal
-            zip.file(path, entry.content || '');
-          }
+          zip.folder(path);
+        } else {
+          const binary = ProjectFiles.binary(entry);
+          if (binary) zip.file(path, ProjectFiles.bytes(binary.base64));
+          else zip.file(path, entry.content || '');
         }
       }
 
@@ -1002,7 +928,7 @@ require(['vs/editor/editor.main'], async function () {
 
     } catch (err) {
       console.error("Error al generar descarga en ZIP:", err);
-      await Modal.confirm(`Ocurrió un error al generar la descarga: ${err.message}`);
+      await Modal.notice(`Ocurrió un error al generar la descarga: ${err.message}`);
     }
   });
 
@@ -1046,20 +972,5 @@ require(['vs/editor/editor.main'], async function () {
       .catch(err => console.error('Error al registrar Service Worker:', err));
   }
 
-  /* ------ Escucha de navegación por fallback en iframe ------ */
-  window.addEventListener('message', async (e) => {
-    if (e.data && e.data.type === 'preview-navigate') {
-      const { href, sourceId } = e.data;
-      try {
-        const targetEntry = await Runner.resolveRelativeEntry(sourceId, href);
-        if (targetEntry) {
-          await Editor.navigatePreview('preview:' + sourceId, targetEntry);
-        } else {
-          console.warn('[Editor] No se pudo resolver la ruta relativa de navegación:', href);
-        }
-      } catch (err) {
-        console.error('[Editor] Error navegando por fallback:', err);
-      }
-    }
-  });
+  window.addEventListener('message', Editor.handlePreviewMessage);
 });

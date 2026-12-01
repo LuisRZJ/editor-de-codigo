@@ -30,8 +30,12 @@ const Projects = (() => {
       item.textContent = p.name;
       item.dataset.id  = p.id;
       item.addEventListener('click', async () => {
-        await _setActive(p.id, projects);
         dropdown.classList.add('hidden');
+        try {
+          await setActive(p.id);
+        } catch (err) {
+          await Modal.notice(err.message);
+        }
       });
       dropdown.appendChild(item);
     });
@@ -40,17 +44,9 @@ const Projects = (() => {
   // ── Lógica interna ───────────────────────────────────────────
 
   async function _setActive(id, projectsList) {
-    let projects = projectsList;
-    if (!projects) {
-      try {
-        projects = await DB.getProjects();
-      } catch (err) {
-        console.error("Error al obtener proyectos:", err);
-        projects = [_active];
-      }
-    }
+    const projects = projectsList || await DB.getProjects();
     const proj = projects.find(p => p.id === id);
-    if (!proj) return;
+    if (!proj) throw new Error('El proyecto seleccionado ya no existe.');
     _active = proj;
     DB.setSetting('activeProjectId', id).catch(err => {
       console.error("Error al guardar el proyecto activo:", err);
@@ -102,13 +98,15 @@ const Projects = (() => {
   function getActiveRootId() { return 'root-' + _active.id; }
 
   async function setActive(id) {
-    await _setActive(id);
+    if (id !== _active.id) await Editor.withSavedFiles(() => _setActive(id));
   }
 
-  async function create(name) {
-    const proj = await DB.createProject(name.trim());
-    await _setActive(proj.id);
-    return proj;
+  function create(name, files) {
+    return Editor.withSavedFiles(async () => {
+      const proj = await DB.createProject(name.trim(), files);
+      await _setActive(proj.id);
+      return proj;
+    });
   }
 
   async function rename(id, newName) {
@@ -121,16 +119,15 @@ const Projects = (() => {
     return proj;
   }
 
-  async function remove(id) {
-    const projects = await DB.getProjects();
-    if (projects.length <= 1) throw new Error('No se puede eliminar el único proyecto.');
-    await DB.removeProject(id);
-    const remaining = projects.filter(p => p.id !== id);
-    if (_active.id === id) {
-      await _setActive(remaining[0].id, remaining);
-    } else {
-      _renderSelector(remaining);
-    }
+  function remove(id) {
+    return Editor.withSavedFiles(async () => {
+      const projects = await DB.getProjects();
+      if (projects.length <= 1) throw new Error('No se puede eliminar el único proyecto.');
+      await DB.removeProject(id);
+      const remaining = projects.filter(p => p.id !== id);
+      if (_active.id === id) await _setActive(remaining[0].id, remaining);
+      else _renderSelector(remaining);
+    });
   }
 
   async function list() {

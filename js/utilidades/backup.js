@@ -79,95 +79,49 @@ const BackupCrypto = (() => {
 })();
 
 const GitHubSync = (() => {
-  // Valida las credenciales (la contraseña) llamando a /api/backup?action=test
-  async function testCredentials(password) {
-    const url = `/api/backup?action=test`;
-    console.log("GitHubSync.testCredentials - Iniciando petición de prueba...");
-    const res = await fetch(url, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: {
-        'X-Backup-Password': password,
-        'Accept': 'application/json'
-      }
-    });
-    
-    console.log("GitHubSync.testCredentials - Status:", res.status);
-    const text = await res.text();
-    console.log("GitHubSync.testCredentials - Respuesta bruta:", text);
-
-    if (!res.ok) {
-      let err = {};
-      try {
-        err = JSON.parse(text);
-      } catch(e) {}
-      throw new Error(err.error || `Error de conexión: ${res.status}`);
+  async function request(password, { method = 'GET', action, body, allowMissing = false } = {}) {
+    const url = action ? '/api/backup?action=' + action : '/api/backup';
+    let response;
+    try {
+      response = await fetch(url, {
+        method,
+        cache: 'no-store',
+        headers: {
+          'X-Backup-Password': password,
+          'Accept': 'application/json',
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (error) {
+      throw new Error('Error de red al conectar con el servicio de respaldo.', { cause: error });
     }
+
+    const data = await response.json().catch(() => null);
+    if (allowMissing && response.status === 404 && data?.error) return null;
+    if (!response.ok || !data) {
+      throw new Error(data?.error || 'El servicio de respaldo no está disponible (' + response.status + ').');
+    }
+    return data;
+  }
+
+  async function testCredentials(password) {
+    const data = await request(password, { method: 'POST', action: 'test' });
+    if (data.success !== true) throw new Error('El servicio no confirmó la conexión.');
     return true;
   }
 
-  // Descarga el archivo de respaldo 'backup.enc' llamando a GET /api/backup
   async function getBackupFile(password) {
-    const url = `/api/backup`;
-    console.log("GitHubSync.getBackupFile - Descargando respaldo...");
-    const res = await fetch(url, {
-      method: 'GET',
-      cache: 'no-store',
-      headers: {
-        'X-Backup-Password': password,
-        'Accept': 'application/json'
-      }
-    });
-    
-    console.log("GitHubSync.getBackupFile - Status:", res.status);
-    if (res.status === 404) {
-      console.log("GitHubSync.getBackupFile - El archivo no existe en el repositorio (404).");
-      return null;
+    const data = await request(password, { allowMissing: true });
+    if (data && (typeof data.content !== 'string' || typeof data.sha !== 'string')) {
+      throw new Error('El servicio devolvió un respaldo inválido.');
     }
-
-    const text = await res.text();
-    console.log("GitHubSync.getBackupFile - Respuesta bruta (primeros 200 chars):", text.slice(0, 200));
-
-    if (!res.ok) {
-      let err = {};
-      try {
-        err = JSON.parse(text);
-      } catch(e) {}
-      throw new Error(err.error || `Error al descargar: ${res.status}`);
-    }
-
-    const data = JSON.parse(text);
-    return { content: data.content, sha: data.sha };
+    return data;
   }
 
-  // Sube o actualiza el archivo 'backup.enc' llamando a POST /api/backup
   async function saveBackupFile(password, content, sha = null) {
-    const url = `/api/backup`;
-    const body = { content, sha };
-    console.log("GitHubSync.saveBackupFile - Subiendo respaldo...");
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'X-Backup-Password': password,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify(body)
-    });
-    
-    console.log("GitHubSync.saveBackupFile - Status:", res.status);
-    const text = await res.text();
-    console.log("GitHubSync.saveBackupFile - Respuesta bruta:", text);
-
-    if (!res.ok) {
-      let err = {};
-      try {
-        err = JSON.parse(text);
-      } catch(e) {}
-      throw new Error(err.error || `Error al guardar: ${res.status}`);
-    }
-    
-    const data = JSON.parse(text);
+    const data = await request(password, { method: 'POST', body: { content, sha } });
+    if (typeof data.sha !== 'string') throw new Error('El servicio no confirmó la escritura del respaldo.');
     return data.sha;
   }
 

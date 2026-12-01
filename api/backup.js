@@ -1,6 +1,7 @@
 // api/backup.js — Servidor sin servidor (Vercel Serverless Function)
 
 module.exports = async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
   // Manejo de CORS
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');

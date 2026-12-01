@@ -66,7 +66,9 @@ const Settings = (() => {
       for (const e of entries) {
         if (e.type === 'file') {
           fileCount++;
-          if (e.content) contentBytes += enc.encode(e.content).length;
+          const binary = ProjectFiles.binary(e);
+          if (binary) contentBytes += Math.floor(binary.base64.replace(/=+$/, '').length * 0.75);
+          else if (e.content) contentBytes += enc.encode(e.content).length;
         } else if (e.parentId !== null) {
           // parentId === null → es la carpeta raíz virtual, no contar
           folderCount++;
@@ -95,9 +97,14 @@ const Settings = (() => {
   async function _render() {
     body.innerHTML = '<p class="s-loading">Calculando…</p>';
 
-    let stats;
+    let stats, currentTheme, currentSize, savedPassword;
     try {
-      stats = await _collectStats();
+      [stats, currentTheme, currentSize, savedPassword] = await Promise.all([
+        _collectStats(),
+        Theme.get(),
+        window.Editor ? Editor.getFontSize() : DB.getSetting('fontSize', 14),
+        DB.getSetting('backupPassword', '').catch(() => ''),
+      ]);
     } catch (err) {
       body.innerHTML = `<p class="s-error">Error al obtener datos: ${_esc(err.message)}</p>`;
       return;
@@ -258,12 +265,6 @@ const Settings = (() => {
     // Sincronizar select de tema con la preferencia actual
     const themeSelect = document.getElementById('select-theme');
     if (themeSelect) {
-      let currentTheme = 'auto';
-      try {
-        currentTheme = window.Theme ? await Theme.get() : await DB.getSetting('theme', 'auto');
-      } catch (err) {
-        console.error("Error al obtener el tema:", err);
-      }
       themeSelect.value = currentTheme;
 
       themeSelect.onchange = async (e) => {
@@ -282,12 +283,6 @@ const Settings = (() => {
     // Sincronizar input de tamaño de fuente con la preferencia actual
     const fontSizeInput = document.getElementById('input-font-size');
     if (fontSizeInput) {
-      let currentSize = 14;
-      try {
-        currentSize = window.Editor ? await Editor.getFontSize() : await DB.getSetting('fontSize', 14);
-      } catch (err) {
-        console.error("Error al obtener tamaño de fuente:", err);
-      }
       fontSizeInput.value = currentSize;
 
       fontSizeInput.oninput = async (e) => {
@@ -309,7 +304,7 @@ const Settings = (() => {
     const statusMsg = document.getElementById('backup-status-msg');
 
     if (backupPassword) {
-      backupPassword.value = await DB.getSetting('backupPassword') || '';
+      backupPassword.value = savedPassword || '';
       backupPassword.addEventListener('change', async (e) => {
         try {
           await DB.setSetting('backupPassword', e.target.value);
@@ -360,7 +355,7 @@ const Settings = (() => {
 
         _showStatus("Preparando volcado de base de datos...", "var(--text-muted)");
         try {
-          const dump = await DB.exportDatabase();
+          const dump = await Editor.withSavedFiles(DB.exportDatabase);
 
           _showStatus("Cifrando datos con AES-GCM...", "var(--text-muted)");
           const encrypted = await BackupCrypto.encrypt(dump, password);
@@ -396,28 +391,23 @@ const Settings = (() => {
         _showStatus("Descargando archivo de respaldo de GitHub...", "var(--text-muted)");
         try {
           const resFile = await GitHubSync.getBackupFile(password);
-          console.log("Respuesta de GitHubSync.getBackupFile obtenida:", resFile);
           if (!resFile) {
             _showStatus("No se encontró ningún respaldo 'backup.enc' en el repositorio.", "var(--danger)");
             return;
           }
 
           _showStatus("Descifrando datos...", "var(--text-muted)");
-          console.log("Intentando descifrar el contenido con la contraseña...");
           const decrypted = await BackupCrypto.decrypt(resFile.content, password);
-          console.log("Contenido descifrado con éxito (primeros 100 caracteres):", decrypted.slice(0, 100));
 
           _showStatus("Escribiendo datos en IndexedDB...", "var(--text-muted)");
-          await DB.importDatabase(decrypted);
-
-          _showStatus("¡Restauración exitosa! Recargando aplicación...", "var(--accent)");
-          setTimeout(() => {
+          await Editor.withSavedFiles(async () => {
+            await DB.importDatabase(decrypted);
+            Editor.closeAll();
             window.location.reload();
-          }, 1500);
+          });
 
         } catch (err) {
-          console.error("Error detallado durante la restauración:", err);
-          _showStatus(`Error en restauración: ${err.message}. Verifica la contraseña.`, "var(--danger)");
+          _showStatus(`Error en restauración: ${err.message}`, "var(--danger)");
         }
       });
     }

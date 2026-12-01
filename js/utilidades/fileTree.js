@@ -75,6 +75,8 @@ const FileTree = (() => {
 
   async function _renderChildren(parentId, parentEl, level) {
     const children = await DB.getChildren(parentId);
+    const nameCounts = new Map();
+    for (const entry of children) nameCounts.set(entry.name, (nameCounts.get(entry.name) || 0) + 1);
 
     // Ordenar: carpetas primero, luego archivos; ambos alfabéticos
     children.sort((a, b) => {
@@ -83,7 +85,7 @@ const FileTree = (() => {
     });
 
     for (const entry of children) {
-      const nodeEl = _createNode(entry, level);
+      const nodeEl = _createNode(entry, level, nameCounts.get(entry.name) > 1);
       parentEl.appendChild(nodeEl);
 
       if (entry.type === 'folder') {
@@ -96,7 +98,7 @@ const FileTree = (() => {
     }
   }
 
-  function _createNode(entry, level) {
+  function _createNode(entry, level, duplicate) {
     const node = document.createElement('div');
     node.className   = `tree-node${entry.type === 'folder' ? ' is-folder' : ''}`;
     node.dataset.id  = entry.id;
@@ -113,7 +115,7 @@ const FileTree = (() => {
 
     const label = document.createElement('span');
     label.className = 'node-label';
-    label.textContent = entry.name;
+    label.textContent = duplicate ? `${entry.name} · nombre repetido` : entry.name;
 
     node.append(arrow, icon, label);
 
@@ -205,8 +207,13 @@ const FileTree = (() => {
     if (action === 'rename') {
       const newName = await Modal.prompt(`Renombrar "${target.name}"`, target.name);
       if (newName && newName.trim()) {
-        await DB.rename(target.id, newName.trim());
-        await refresh();
+        try {
+          const entry = await DB.rename(target.id, newName.trim());
+          document.dispatchEvent(new CustomEvent('entry-renamed', { detail: entry }));
+          await refresh();
+        } catch (err) {
+          await Modal.notice(err.message);
+        }
       }
     }
 
@@ -217,9 +224,13 @@ const FileTree = (() => {
     if (action === 'delete') {
       const ok = await Modal.confirm(`¿Eliminar "${target.name}"? Esta acción no se puede deshacer.`);
       if (ok) {
-        await DB.remove(target.id);
-        await refresh();
-        document.dispatchEvent(new CustomEvent('entry-deleted', { detail: { id: target.id } }));
+        try {
+          const ids = await Editor.withSavedFiles(() => DB.remove(target.id));
+          document.dispatchEvent(new CustomEvent('entry-deleted', { detail: { ids } }));
+          await refresh();
+        } catch (err) {
+          await Modal.notice(err.message);
+        }
       }
     }
 
@@ -248,10 +259,13 @@ const FileTree = (() => {
     const label   = type === 'file' ? 'archivo' : 'carpeta';
     const name    = await Modal.prompt(`Nombre del nuevo ${label}:`);
     if (!name || !name.trim()) return;
-    await DB.create(type, name.trim(), parentId);
-    await refresh();
-    // Expandir la carpeta padre si está en el árbol
-    _expandFolder(parentId);
+    try {
+      await DB.create(type, name.trim(), parentId);
+      await refresh();
+      _expandFolder(parentId);
+    } catch (err) {
+      await Modal.notice(err.message);
+    }
   }
 
   /**
@@ -295,7 +309,7 @@ const FileTree = (() => {
       await DB.move(target.id, newParentId);
       await refresh();
     } catch (err) {
-      await Modal.confirm(`Error: ${err.message}`);
+      await Modal.notice(`Error: ${err.message}`);
     }
   }
 
@@ -312,8 +326,10 @@ const FileTree = (() => {
    * Re-renderiza el árbol completo desde la raíz.
    */
   async function refresh() {
-    container.innerHTML = '';
-    await _renderChildren(Projects.getActiveRootId(), container, 0);
+    const rootId = Projects.getActiveRootId();
+    const tree = document.createDocumentFragment();
+    await _renderChildren(rootId, tree, 0);
+    if (rootId === Projects.getActiveRootId()) container.replaceChildren(tree);
   }
 
   /**

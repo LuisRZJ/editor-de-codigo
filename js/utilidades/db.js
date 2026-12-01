@@ -1,8 +1,8 @@
 /**
  * db.js — capa de acceso a IndexedDB
  *
- * Esquema v2:
- *   BD: "CodeEditorDB"   versión: 2
+ * Esquema actual:
+ *   BD: "CodeEditorDB"   versión: 4
  *   objectStore: "projects"
  *     keyPath: "id"
  *     { id, name, createdAt, updatedAt }
@@ -10,7 +10,7 @@
  *     keyPath: "id"
  *     índice "parentId"    — hijos de una carpeta
  *     índice "projectId"   — todas las entradas de un proyecto
- *     { id, name, type, parentId, projectId, content, createdAt, updatedAt }
+ *     { id, name, type, parentId, projectId, content, encoding?, mimeType?, createdAt, updatedAt }
  *
  * Cada proyecto tiene una carpeta raíz virtual con id = "root-{projectId}".
  *
@@ -26,6 +26,7 @@ const DB = (() => {
   const STORE      = 'entries';
   const PROJECTS   = 'projects';
   const SETTINGS   = 'settings';
+  const LOCAL_SETTINGS = new Set(['githubOwner', 'githubRepo', 'githubPat', 'backupPassword']);
 
   let _db = null;
   let _openPromise = null;
@@ -209,6 +210,28 @@ const DB = (() => {
     });
   }
 
+  async function _write(storeNames, operation) {
+    const db = await _open();
+    const tx = db.transaction(storeNames, 'readwrite');
+    const done = new Promise(resolve => {
+      tx.oncomplete = () => resolve(null);
+      tx.onabort = () => resolve(tx.error || new Error('La escritura local se canceló.'));
+    });
+    let value;
+    try {
+      value = await operation(...storeNames.map(name => tx.objectStore(name)));
+    } catch (err) {
+      try { tx.abort(); } catch (abortError) {
+        if (abortError.name !== 'InvalidStateError') throw abortError;
+      }
+      await done;
+      throw err;
+    }
+    const error = await done;
+    if (error) throw error;
+    return value;
+  }
+
   function _uid() {
     return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   }
@@ -221,19 +244,19 @@ const DB = (() => {
     return all.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  async function createProject(name) {
-    const { [PROJECTS]: ps, [STORE]: es } = await _tx([PROJECTS, STORE], 'readwrite');
-    const now    = new Date().toISOString();
-    const projId = _uid();
-    const rootId = 'root-' + projId;
-    const proj   = { id: projId, name, createdAt: now, updatedAt: now };
-    await _promisify(ps.add(proj));
-    await _promisify(es.add({
-      id: rootId, name: 'root', type: 'folder',
-      parentId: null, projectId: projId,
-      content: null, createdAt: now, updatedAt: now,
-    }));
-    return proj;
+  function createProject(name, files = []) {
+    return _write([PROJECTS, STORE], async (ps, es) => {
+      const now = new Date().toISOString();
+      const proj = { id: _uid(), name, createdAt: now, updatedAt: now };
+      const rootId = 'root-' + proj.id;
+      await _promisify(ps.add(proj));
+      await _promisify(es.add({
+        id: rootId, name: 'root', type: 'folder', parentId: null, projectId: proj.id,
+        content: null, createdAt: now, updatedAt: now,
+      }));
+      await _importFiles(es, rootId, files);
+      return proj;
+    });
   }
 
   async function renameProject(id, newName) {
@@ -246,13 +269,12 @@ const DB = (() => {
     return proj;
   }
 
-  async function removeProject(id) {
-    const { [PROJECTS]: ps, [STORE]: es } = await _tx([PROJECTS, STORE], 'readwrite');
-    // Eliminar todas las entradas del proyecto
-    const idx      = es.index('projectId');
-    const entries  = await _promisify(idx.getAll(id));
-    for (const e of entries) await _promisify(es.delete(e.id));
-    await _promisify(ps.delete(id));
+  function removeProject(id) {
+    return _write([PROJECTS, STORE], async (ps, es) => {
+      const entries = await _promisify(es.index('projectId').getAllKeys(id));
+      for (const entryId of entries) await _promisify(es.delete(entryId));
+      await _promisify(ps.delete(id));
+    });
   }
 
   // ── API: Entradas ─────────────────────────────────────────────
@@ -267,18 +289,35 @@ const DB = (() => {
     return _promisify(store.get(id));
   }
 
-  async function create(type, name, parentId, content = '') {
-    const { [STORE]: store } = await _tx(STORE, 'readwrite');
-    // Heredar projectId del padre
-    const parent = await _promisify(store.get(parentId));
-    const now    = new Date().toISOString();
+  function _validateName(name) {
+    if (!ProjectFiles.validName(name)) throw new Error(`Nombre de archivo o carpeta inválido: «${name}».`);
+  }
+
+  function _nameConflict(name) {
+    return new Error(`Ya hay un archivo o carpeta con el nombre «${name}» en esa ubicación.`);
+  }
+
+  async function _folder(store, id) {
+    const entry = await _promisify(store.get(id));
+    if (!entry || entry.type !== 'folder') throw new Error('La carpeta de destino ya no existe.');
+    return entry;
+  }
+
+  async function _checkName(store, parentId, name, exceptId) {
+    _validateName(name);
+    const siblings = await _promisify(store.index('parentId').getAll(parentId));
+    if (siblings.some(entry => entry.name === name && entry.id !== exceptId)) throw _nameConflict(name);
+  }
+
+  async function _addEntry(store, type, name, parent, file = { content: '', encoding: 'utf8' }) {
+    const now = new Date().toISOString();
     const entry  = {
       id:        _uid(),
       name,
       type,
-      parentId,
-      projectId: parent ? parent.projectId : null,
-      content:   type === 'file' ? content : null,
+      parentId:  parent.id,
+      projectId: parent.projectId,
+      ...(type === 'file' ? file : { content: null }),
       createdAt: now,
       updatedAt: now,
     };
@@ -286,53 +325,102 @@ const DB = (() => {
     return entry;
   }
 
-  async function rename(id, newName) {
-    const { [STORE]: store } = await _tx(STORE, 'readwrite');
-    const entry = await _promisify(store.get(id));
-    if (!entry) throw new Error(`Entrada no encontrada: ${id}`);
-    entry.name      = newName;
-    entry.updatedAt = new Date().toISOString();
-    await _promisify(store.put(entry));
-    return entry;
+  function create(type, name, parentId, content = '') {
+    return _write([STORE], async store => {
+      const parent = await _folder(store, parentId);
+      await _checkName(store, parentId, name);
+      return _addEntry(store, type, name, parent, { content, encoding: 'utf8' });
+    });
   }
 
-  async function saveContent(id, content) {
-    const { [STORE]: store } = await _tx(STORE, 'readwrite');
-    const entry = await _promisify(store.get(id));
-    if (!entry) throw new Error(`Entrada no encontrada: ${id}`);
-    entry.content   = content;
-    entry.updatedAt = new Date().toISOString();
-    await _promisify(store.put(entry));
-    return entry;
-  }
+  async function _importFiles(store, rootId, files) {
+    if (!files.length) return;
+    const root = await _folder(store, rootId);
+    const childrenByFolder = new Map();
 
-  async function remove(id) {
-    const { [STORE]: store } = await _tx(STORE, 'readwrite');
-    async function _del(entryId) {
-      const children = await _promisify(store.index('parentId').getAll(entryId));
-      for (const c of children) await _del(c.id);
-      await _promisify(store.delete(entryId));
+    for (const { path, content, encoding, mimeType } of files) {
+      let parent = root;
+      for (const [index, name] of path.entries()) {
+        _validateName(name);
+        const isFile = index === path.length - 1;
+        if (!childrenByFolder.has(parent.id)) {
+          const children = await _promisify(store.index('parentId').getAll(parent.id));
+          const byName = new Map();
+          for (const child of children) byName.set(child.name, byName.has(child.name) ? null : child);
+          childrenByFolder.set(parent.id, byName);
+        }
+        const siblings = childrenByFolder.get(parent.id);
+        if (siblings.has(name)) {
+          const existing = siblings.get(name);
+          if (isFile || existing?.type !== 'folder') throw _nameConflict(path.slice(0, index + 1).join('/'));
+          parent = existing;
+          continue;
+        }
+        const entry = await _addEntry(store, isFile ? 'file' : 'folder', name, parent, { content, encoding, mimeType });
+        siblings.set(name, entry);
+        parent = entry;
+      }
     }
-    await _del(id);
   }
 
-  async function move(id, newParentId) {
-    async function _isDescendant(ancestorId, candidateId) {
-      if (candidateId === ancestorId) return true;
-      const { [STORE]: s } = await _tx(STORE);
-      const e = await _promisify(s.get(candidateId));
-      if (!e || !e.parentId) return false;
-      return _isDescendant(ancestorId, e.parentId);
-    }
-    if (await _isDescendant(id, newParentId))
-      throw new Error('No se puede mover una carpeta dentro de sí misma.');
-    const { [STORE]: store } = await _tx(STORE, 'readwrite');
-    const entry = await _promisify(store.get(id));
-    if (!entry) throw new Error(`Entrada no encontrada: ${id}`);
-    entry.parentId  = newParentId;
-    entry.updatedAt = new Date().toISOString();
-    await _promisify(store.put(entry));
-    return entry;
+  function importFiles(rootId, files) {
+    return _write([STORE], store => _importFiles(store, rootId, files));
+  }
+
+  function rename(id, newName) {
+    return _write([STORE], async store => {
+      const entry = await _promisify(store.get(id));
+      if (!entry?.parentId) throw new Error('La entrada ya no existe o es la raíz del proyecto.');
+      if (entry.name === newName) return entry;
+      await _checkName(store, entry.parentId, newName, id);
+      entry.name = newName;
+      entry.updatedAt = new Date().toISOString();
+      await _promisify(store.put(entry));
+      return entry;
+    });
+  }
+
+  function saveContent(id, content) {
+    return _write([STORE], async store => {
+      const entry = await _promisify(store.get(id));
+      if (entry?.type !== 'file') throw new Error(`Archivo no encontrado: ${id}`);
+      entry.content = content;
+      entry.encoding = 'utf8';
+      delete entry.mimeType;
+      entry.updatedAt = new Date().toISOString();
+      await _promisify(store.put(entry));
+    });
+  }
+
+  function remove(id) {
+    return _write([STORE], async store => {
+      const ids = [id];
+      for (const entryId of ids) {
+        ids.push(...await _promisify(store.index('parentId').getAllKeys(entryId)));
+        await _promisify(store.delete(entryId));
+      }
+      return ids;
+    });
+  }
+
+  function move(id, newParentId) {
+    return _write([STORE], async store => {
+      const entry = await _promisify(store.get(id));
+      if (!entry?.parentId) throw new Error('La entrada ya no existe o es la raíz del proyecto.');
+      if (entry.parentId === newParentId) return entry;
+      const parent = await _folder(store, newParentId);
+      if (parent.projectId !== entry.projectId) throw new Error('La carpeta pertenece a otro proyecto.');
+      const visited = new Set([id]);
+      for (let node = parent; node; node = node.parentId ? await _folder(store, node.parentId) : null) {
+        if (visited.has(node.id)) throw new Error('El movimiento crearía una ruta circular.');
+        visited.add(node.id);
+      }
+      await _checkName(store, newParentId, entry.name, id);
+      entry.parentId = newParentId;
+      entry.updatedAt = new Date().toISOString();
+      await _promisify(store.put(entry));
+      return entry;
+    });
   }
 
   async function getAll() {
@@ -359,71 +447,48 @@ const DB = (() => {
   }
 
   async function exportDatabase() {
-    const projects = await getProjects();
-    const entries = await getAll();
-
-    const { [SETTINGS]: store } = await _tx(SETTINGS);
-    const settings = await _promisify(store.getAll());
-
-    // Excluir claves de configuración de conexión de GitHub de la exportación
-    const excludedKeys = new Set(['githubOwner', 'githubRepo', 'githubPat']);
-    const filteredSettings = settings.filter(s => !excludedKeys.has(s.key));
+    const stores = await _tx([PROJECTS, STORE, SETTINGS]);
+    const [projects, entries, settings] = await Promise.all(
+      [PROJECTS, STORE, SETTINGS].map(name => _promisify(stores[name].getAll()))
+    );
 
     return JSON.stringify({
       version: 1,
       exportedAt: new Date().toISOString(),
       projects,
       entries,
-      settings: filteredSettings
+      settings: settings.filter(setting => !LOCAL_SETTINGS.has(setting.key))
     });
   }
 
   async function importDatabase(jsonData) {
     const data = JSON.parse(jsonData);
-    if (!data.projects || !data.entries || !data.settings) {
+    if (!data || !Array.isArray(data.projects) || !data.projects.length ||
+        !Array.isArray(data.entries) || !Array.isArray(data.settings)) {
       throw new Error("El archivo de respaldo no contiene datos de Code Editor válidos.");
     }
 
-    // Guardar credenciales de GitHub actuales antes de limpiar IndexedDB
-    const owner = await getSetting('githubOwner');
-    const repo = await getSetting('githubRepo');
-    const pat = await getSetting('githubPat');
-
-    // Iniciar transacción de escritura en todos los almacenes
-    const { [PROJECTS]: pStore, [STORE]: eStore, [SETTINGS]: sStore } = 
-      await _tx([PROJECTS, STORE, SETTINGS], 'readwrite');
-
-    // Limpiar almacenes
-    await _promisify(pStore.clear());
-    await _promisify(eStore.clear());
-    await _promisify(sStore.clear());
-
-    // Insertar proyectos
-    for (const p of data.projects) {
-      await _promisify(pStore.put(p));
-    }
-
-    // Insertar entradas (archivos y carpetas)
-    for (const e of data.entries) {
-      await _promisify(eStore.put(e));
-    }
-
-    // Insertar configuraciones generales
-    for (const s of data.settings) {
-      await _promisify(sStore.put(s));
-    }
-
-    // Restaurar credenciales de GitHub del dispositivo actual
-    if (owner) await _promisify(sStore.put({ key: 'githubOwner', value: owner }));
-    if (repo)  await _promisify(sStore.put({ key: 'githubRepo', value: repo }));
-    if (pat)   await _promisify(sStore.put({ key: 'githubPat', value: pat }));
+    await _write([PROJECTS, STORE, SETTINGS], async (pStore, eStore, sStore) => {
+      const localSettings = await Promise.all([...LOCAL_SETTINGS].map(key => _promisify(sStore.get(key))));
+      await _promisify(pStore.clear());
+      await _promisify(eStore.clear());
+      await _promisify(sStore.clear());
+      for (const project of data.projects) await _promisify(pStore.add(project));
+      for (const entry of data.entries) await _promisify(eStore.add(entry));
+      for (const setting of data.settings) {
+        if (!LOCAL_SETTINGS.has(setting.key)) await _promisify(sStore.add(setting));
+      }
+      for (const setting of localSettings) {
+        if (setting) await _promisify(sStore.add(setting));
+      }
+    });
   }
 
   return {
     // Proyectos
     getProjects, createProject, renameProject, removeProject,
     // Entradas
-    getChildren, getEntry, create, rename, saveContent, remove, move,
+    getChildren, getEntry, create, importFiles, rename, saveContent, remove, move,
     getAll, getAllByProject,
     // Configuraciones
     getSetting, setSetting,
